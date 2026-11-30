@@ -41,6 +41,8 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommen
 
 # Prevent gnome-keyring / gcr-prompter from ever popping host WSLg dialogs
 systemctl --user mask gnome-keyring-daemon.service gnome-keyring-daemon.socket 2>/dev/null || true
+# Keep systemd --user (and agui-daemon + mini-GUIs) alive after ephemeral wsl commands exit
+sudo loginctl enable-linger "$USER" 2>/dev/null || true
 
 if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
   echo "[agui] Installing Google Chrome Stable (.deb)..."
