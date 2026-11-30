@@ -113,6 +113,22 @@ def _ensure_openbox_config() -> Path:
     return rc_file
 
 
+def _x11_env(display: str, dbus_address: str | None = None) -> dict[str, str]:
+    """Build an isolated X11 environment so GTK/Qt/Electron apps stay inside Xvfb (never WSLg Wayland)."""
+    env = os.environ.copy()
+    env.pop("WAYLAND_DISPLAY", None)
+    env["DISPLAY"] = display
+    env["GDK_BACKEND"] = "x11"
+    env["QT_QPA_PLATFORM"] = "xcb"
+    env["XDG_SESSION_TYPE"] = "x11"
+    env["PATH"] = f"{Path.home() / '.local' / 'bin'}:{env.get('PATH', '')}"
+    if dbus_address:
+        env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
+        env["GTK_MODULES"] = "gail:atk-bridge"
+        env["NO_AT_BRIDGE"] = "0"
+    return env
+
+
 def start_virtual_desktop(
     *,
     session_name: str,
@@ -134,9 +150,7 @@ def start_virtual_desktop(
         except OSError:
             pass
 
-    base_env = os.environ.copy()
-    base_env["DISPLAY"] = display
-    base_env["PATH"] = f"{Path.home() / '.local' / 'bin'}:{base_env.get('PATH', '')}"
+    base_env = _x11_env(display)
 
     # 1. Start Xvfb
     xvfb_cmd = [
@@ -261,10 +275,7 @@ def launch_browser(
     if not browser_bin:
         raise RuntimeError("No Chromium/Chrome binary found. Run 'agui setup' first.")
 
-    env = os.environ.copy()
-    env["DISPLAY"] = display
-    if dbus_address:
-        env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
+    env = _x11_env(display, dbus_address)
 
     cmd = [
         browser_bin,
@@ -278,15 +289,16 @@ def launch_browser(
         "--disable-dev-shm-usage",
         "--disable-gpu",
         "--disable-software-rasterizer",
-        "--no-sandbox",
         "--force-renderer-accessibility",
         f"--remote-debugging-port={cdp_port}",
         "--remote-debugging-address=127.0.0.1",
         f"--window-size={width},{height}",
         "--window-position=0,0",
         "--start-maximized",
-        url or "about:blank",
     ]
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        cmd.append("--no-sandbox")
+    cmd.append(url or "about:blank")
     return _spawn_bg(cmd, env, session_name, "browser")
 
 
@@ -299,10 +311,7 @@ def launch_app(
     command: str | None = None,
 ) -> tuple[int, str]:
     """Launch a built-in Linux GUI app (galculator, mousepad, xterm, xcalc, etc.) or custom command."""
-    env = os.environ.copy()
-    env["DISPLAY"] = display
-    if dbus_address:
-        env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
+    env = _x11_env(display, dbus_address)
 
     if app:
         key = app.strip().lower()
