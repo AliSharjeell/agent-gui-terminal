@@ -100,7 +100,8 @@
     slot.innerHTML = "";
     if (state.mode === "vnc") {
       const iframe = document.createElement("iframe");
-      iframe.src = gui.novnc_url;
+      const sep = gui.novnc_url.includes("?") ? "&" : "?";
+      iframe.src = `${gui.novnc_url}${sep}_ts=${Math.floor(gui.created_at || Date.now())}`;
       iframe.allow = "clipboard-read; clipboard-write";
       slot.appendChild(iframe);
     } else {
