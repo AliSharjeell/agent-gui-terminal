@@ -9,7 +9,8 @@ This guide is embedded directly inside the CLI (`agui docs` / `agui skill`) so a
 | Check active GUIs | `agui ls --json` or `agui ls --active --json` |
 | Spawn isolated GUI | `agui spawn --agent codex-1 --from-master --json` |
 | Open URL in Chrome | `agui open <name> --url https://example.com --agent codex-1` |
-| Open test desktop app | `agui open <name> --app galculator --agent codex-1` |
+| Open test desktop app | `agui open <name> --app files --agent codex-1` (`terminal`, `mousepad`, `galculator`) |
+| Hyprland tile / fullscreen | `agui window <name> tile -a codex-1` / `agui window <name> fullscreen -a codex-1` |
 | Capture screenshot | `agui shot <name> -o frame.png` |
 | Inspect windows + `trycua` | `agui state <name>` |
 | Call `trycua` driver tool | `agui cua <name> get_desktop_state --agent codex-1` |
