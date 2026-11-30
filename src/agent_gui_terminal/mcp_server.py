@@ -221,6 +221,25 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "gui_window",
+        "description": "Hyprland-style window tiling and fullscreen control: tile (auto master-stack/grid with gaps), fullscreen, unfullscreen, maximize, left, right, focus, close.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "action"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "action": {
+                    "type": "string",
+                    "enum": ["tile", "fullscreen", "unfullscreen", "maximize", "left", "right", "focus", "close"],
+                },
+                "title": {"type": "string"},
+                "window_id": {"type": "string"},
+                "gap": {"type": "integer", "default": 10},
+            },
+        },
+    },
 ]
 
 
@@ -324,6 +343,15 @@ def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]
         payload = {
             "tool": args["tool"],
             "arguments": args.get("arguments", {}),
+            "agent_id": args["agent_id"],
+        }
+    elif tool_name == "gui_window":
+        path = f"/api/guis/{args['name']}/window"
+        payload = {
+            "action": args["action"],
+            "title": args.get("title"),
+            "window_id": args.get("window_id"),
+            "gap": args.get("gap", 10),
             "agent_id": args["agent_id"],
         }
     else:
