@@ -15,6 +15,20 @@ Watch 6+ agents drive Chrome and desktop apps live in a minimal dark zinc grid, 
 
 ---
 
+## What Can You Use This For?
+
+Think of `agui` as **tiny invisible computers inside your computer** (or cloud server) that AI agents can click, type, and browse on — while you watch them live like a security-camera wall.
+
+- **Give free cloud servers a real screen (Oracle Cloud Free Tier, VPS, Raspberry Pi):** Free cloud VMs (like Oracle Cloud's Always Free 24 GB RAM server) only give you a black command line with no screen. `agui` turns that free server into **dozens of 24/7 mini-computers** with Chrome and desktop apps that you can watch from your browser over Tailscale or SSH.
+- **Let AI agents click around without stealing your mouse:** Normally, computer-use AI hijacks your real mouse so you have to sit there and wait. With `agui`, agents (Antigravity, Codex, Claude Code, OpenClaw, Grok/browser bots, Cursor) work on their own hidden mini-screens while you keep coding, gaming, or watching videos untouched.
+- **Run 6+ AI bots at the same time:** One agent can compare prices on shopping sites, another can test your website, a third can read news, and a fourth can organize files — all at once. Each agent gets its own locked mini-computer so two bots never fight over the same mouse.
+- **Log in once, pause safely for 2FA & CAPTCHAs:** Log into your sites once in the `master` desktop and every new agent starts already logged in. If a site pops up a 2FA code or *"I'm not a robot"* puzzle, the agent pauses, sends you a live link, lets you click it in 5 seconds, and keeps going.
+- **Automate clunky websites that have no API:** Old school portals, shipping dashboards, booking sites, and company web apps don't have APIs and block basic scrapers. Because `agui` runs real Chrome on a real virtual screen, agents can fill forms, click buttons, and download PDFs just like a human.
+- **Automatic website & app testing (QA):** Spawn 4 mini-computers to open your web app, click every button, resize windows, check for bugs, and grab screenshots automatically.
+- **Safe sandbox away from your personal stuff:** Keep AI agents completely separate from your real browser, passwords, and desktop files. When an agent is done, delete its mini-computer in one command (`agui stop <name>`).
+
+---
+
 ## Single-Line Installation
 
 ### Windows (PowerShell / Windows Terminal + WSL2 Ubuntu)
