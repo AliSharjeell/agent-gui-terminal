@@ -1,0 +1,374 @@
+"""FastAPI daemon for agent-gui-terminal: REST API, SSE live events, and minimal dark-zinc web view."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import __version__, cua_bridge
+from .config import DAEMON_HOST, DAEMON_PORT
+from .models import (
+    ClaimRequest,
+    ClickRequest,
+    DragRequest,
+    KeyRequest,
+    MoveRequest,
+    NeedHumanRequest,
+    OpenAppRequest,
+    ReleaseRequest,
+    ResumeHumanRequest,
+    ScrollRequest,
+    SpawnRequest,
+    TypeRequest,
+)
+from .orchestrator import EventBus, GuiOrchestrator
+from .store import GuiNotFoundError, HumanInterventionRequiredError, LeaseConflictError
+
+WEB_DIR = Path(__file__).parent / "web"
+
+
+class CuaToolCallRequest(BaseModel):
+    tool: str
+    arguments: dict[str, Any] = {}
+    agent_id: str | None = None
+
+
+def _map_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, GuiNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, LeaseConflictError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "error": "lease_conflict",
+                "gui": exc.gui_name,
+                "owner": exc.owner,
+                "message": str(exc),
+            },
+        )
+    if isinstance(exc, HumanInterventionRequiredError):
+        return HTTPException(
+            status_code=423,
+            detail={
+                "error": "needs_human",
+                "gui": exc.gui_name,
+                "reason": exc.reason,
+                "novnc_url": exc.novnc_url,
+                "message": str(exc),
+            },
+        )
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=500, detail=str(exc))
+
+
+def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
+    events = orchestrator.events if orchestrator else EventBus()
+    orch = orchestrator or GuiOrchestrator(events=events)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        events.bind_loop(asyncio.get_running_loop())
+        yield
+
+    app = FastAPI(
+        title="agent-gui-terminal",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    if WEB_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        index_path = WEB_DIR / "index.html"
+        if not index_path.exists():
+            return HTMLResponse("<html><body>agent-gui-terminal daemon running</body></html>")
+        return HTMLResponse(index_path.read_text(encoding="utf-8"))
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        sessions = orch.list_sessions()
+        active = [s for s in sessions if s.lease is not None or s.status in ("busy", "needs_human")]
+        return {
+            "ok": True,
+            "version": __version__,
+            "sessions_total": len(sessions),
+            "sessions_active": len(active),
+            "cua_driver_installed": bool(cua_bridge.find_cua_driver()),
+        }
+
+    @app.get("/api/guis")
+    def list_guis(
+        active_only: bool = Query(default=False),
+        needs_human: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        sessions = orch.list_sessions(active_only=active_only, needs_human_only=needs_human)
+        return {"guis": [s.to_public_dict() for s in sessions]}
+
+    @app.post("/api/guis")
+    def spawn_gui(req: SpawnRequest) -> dict[str, Any]:
+        try:
+            session = orch.spawn(
+                name=req.name,
+                agent_id=req.agent_id,
+                width=req.width,
+                height=req.height,
+                from_master=req.from_master,
+                launch_browser=req.launch_browser,
+                url=req.url,
+                app=req.app,
+                is_master=req.is_master,
+                ttl_seconds=req.ttl_seconds,
+            )
+            return {"gui": session.to_public_dict()}
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}")
+    def get_gui(name: str) -> dict[str, Any]:
+        try:
+            return {"gui": orch.get(name).to_public_dict()}
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.delete("/api/guis/{name}")
+    def stop_gui(
+        name: str,
+        agent_id: str | None = Query(default=None),
+        force: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        try:
+            return orch.stop(name, agent_id=agent_id, force=force)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/claim")
+    def claim_gui(name: str, req: ClaimRequest) -> dict[str, Any]:
+        try:
+            session = orch.claim(name, agent_id=req.agent_id, ttl_seconds=req.ttl_seconds)
+            return {"gui": session.to_public_dict()}
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/release")
+    def release_gui(name: str, req: ReleaseRequest) -> dict[str, Any]:
+        try:
+            session = orch.release(name, agent_id=req.agent_id, force=req.force)
+            return {"gui": session.to_public_dict()}
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/need-human")
+    def need_human(name: str, req: NeedHumanRequest) -> dict[str, Any]:
+        try:
+            return orch.need_human(
+                name,
+                reason=req.reason,
+                agent_id=req.agent_id,
+                app_or_url=req.app_or_url,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/resume")
+    def resume_human(name: str, _req: ResumeHumanRequest | None = None) -> dict[str, Any]:
+        try:
+            session = orch.resume_human(name)
+            return {"gui": session.to_public_dict()}
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/sync-back")
+    def sync_back(name: str) -> dict[str, Any]:
+        try:
+            return orch.sync_to_master(name)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    # ---- CUA driver action endpoints ----
+
+    @app.post("/api/guis/{name}/move")
+    def api_move(name: str, req: MoveRequest) -> dict[str, Any]:
+        try:
+            return orch.move(name, req.x, req.y, agent_id=req.agent_id, smooth=req.smooth)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/click")
+    def api_click(name: str, req: ClickRequest) -> dict[str, Any]:
+        try:
+            return orch.click(
+                name,
+                req.x,
+                req.y,
+                button=req.button,
+                clicks=req.clicks,
+                agent_id=req.agent_id,
+                smooth=req.smooth,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/drag")
+    def api_drag(name: str, req: DragRequest) -> dict[str, Any]:
+        try:
+            return orch.drag(
+                name,
+                req.from_x,
+                req.from_y,
+                req.to_x,
+                req.to_y,
+                button=req.button,
+                agent_id=req.agent_id,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/scroll")
+    def api_scroll(name: str, req: ScrollRequest) -> dict[str, Any]:
+        try:
+            return orch.scroll(name, req.delta_y, x=req.x, y=req.y, agent_id=req.agent_id)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/type")
+    def api_type(name: str, req: TypeRequest) -> dict[str, Any]:
+        try:
+            return orch.type_text(
+                name,
+                req.text,
+                delay_ms=req.delay_ms,
+                enter=req.enter,
+                agent_id=req.agent_id,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/key")
+    def api_key(name: str, req: KeyRequest) -> dict[str, Any]:
+        try:
+            return orch.press_key(name, req.keys, agent_id=req.agent_id)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/open")
+    def api_open(name: str, req: OpenAppRequest) -> dict[str, Any]:
+        try:
+            return orch.open_in_gui(
+                name,
+                url=req.url,
+                app=req.app,
+                command=req.command,
+                agent_id=req.agent_id,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}/screenshot")
+    def api_screenshot(
+        name: str,
+        fmt: str = Query(default="png"),
+        max_width: int | None = Query(default=None),
+        quality: int = Query(default=75),
+    ) -> Response:
+        try:
+            raw = orch.screenshot(name, fmt=fmt, max_width=max_width, quality=quality)
+            media = "image/jpeg" if fmt.lower() in ("jpg", "jpeg") else "image/png"
+            return Response(
+                content=raw,
+                media_type=media,
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}/state")
+    def api_state(name: str) -> dict[str, Any]:
+        try:
+            return orch.inspect_state(name)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}/cua-doctor")
+    def api_cua_doctor(name: str) -> dict[str, Any]:
+        try:
+            return orch.cua_doctor(name)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/cua-tool")
+    def api_cua_tool(name: str, req: CuaToolCallRequest) -> dict[str, Any]:
+        try:
+            return orch.cua_tool(name, req.tool, req.arguments, agent_id=req.agent_id)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/events")
+    async def api_events(request: Request) -> StreamingResponse:
+        """Server-Sent Events stream for real-time GUI updates and low-CPU cursor animations."""
+        queue = events.subscribe()
+
+        async def stream():
+            try:
+                # Send initial snapshot immediately
+                initial = {
+                    "type": "snapshot",
+                    "guis": [s.to_public_dict() for s in orch.list_sessions()],
+                }
+                yield f"data: {json.dumps(initial)}\n\n"
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        msg = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        yield f"data: {json.dumps(msg)}\n\n"
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                events.unsubscribe(queue)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    return app
+
+
+app = create_app()
+
+
+def run_server() -> None:
+    uvicorn.run(
+        "agent_gui_terminal.server:app",
+        host=DAEMON_HOST,
+        port=DAEMON_PORT,
+        log_level="warning",
+    )
+
+
+if __name__ == "__main__":
+    run_server()
