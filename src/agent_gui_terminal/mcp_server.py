@@ -343,7 +343,7 @@ def run_mcp_stdio() -> None:
     client = httpx.Client(base_url=DAEMON_URL, timeout=30.0)
     try:
         for raw_line in sys.stdin:
-            line = raw_line.strip()
+            line = raw_line.lstrip("\ufeff").strip()
             if not line:
                 continue
             try:
