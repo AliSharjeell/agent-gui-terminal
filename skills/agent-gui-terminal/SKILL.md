@@ -1,0 +1,88 @@
+---
+name: agent-gui-terminal
+description: Drive isolated virtual desktop mini-GUIs (Xvfb + Openbox + noVNC + Chrome + trycua cua-driver) from Windows Terminal, Linux, or macOS with strict exclusive agent leasing, shared logged-in sessions, and human-in-the-loop login handoff.
+---
+
+# agent-gui-terminal Skill
+
+Use `agui` (or the `agui-mcp` stdio MCP server) whenever you need a visual browser or Linux desktop GUI to complete computer-use or browser-use tasks without stealing the user's real mouse/keyboard.
+
+> **Important:** No LLM runs inside these GUIs. You are the external driver (Antigravity, Codex, Claude Code, Cursor, etc.).
+
+## 1. Strict Multi-Agent Locking Rules (NEVER violate)
+
+- **Always pass `--agent <your-unique-id>`** (e.g. `codex-1`, `agy-browser`, `claude-qa`) or export `AGUI_AGENT_ID=<your-unique-id>`.
+- **Check active GUIs first**:
+  ```bash
+  agui ls --json
+  agui ls --active --json
+  ```
+- **Never share a GUI between two agents**:
+  - If a GUI has `status: "busy"` and `lease.agent_id != <your-id>`, **do not touch it**. The daemon returns HTTP `409 Conflict` on any attempt.
+  - Instead, spawn your own isolated mini-GUI (it automatically inherits logged-in sessions from `master`):
+    ```bash
+    agui spawn --agent <your-id> --from-master --json
+    ```
+- **Release or stop when finished**:
+  ```bash
+  agui release <name> --agent <your-id>
+  # or destroy it completely:
+  agui stop <name> --agent <your-id>
+  ```
+
+## 2. Human-in-the-Loop Login / 2FA / CAPTCHA Handoff
+
+Never loop blindly on login screens, 2FA prompts, OAuth consent, passkeys, or CAPTCHAs:
+
+```bash
+agui need-human <name> --agent <your-id> --reason "Please log into GitHub in Chrome" --json
+```
+
+1. Copy the returned `message_for_user` (which gives the user the exact live noVNC link, dark-zinc grid URL `http://127.0.0.1:7800`, and `agui attach <name>` command).
+2. Stop acting on that GUI and ask the user to complete the login and click **hand back** (or run `agui resume <name>`).
+3. Once resumed, optionally persist those fresh cookies into `master` for future workers:
+   ```bash
+   agui sync-back <name>
+   ```
+
+## 3. Computer-Use & Browser-Use Driving Loop
+
+1. **See the screen**:
+   ```bash
+   agui shot <name> -o frame.png
+   ```
+2. **Inspect windows, cursor, and `trycua` `cua-driver` tools**:
+   ```bash
+   agui state <name>
+   agui cua-doctor <name>
+   agui cua <name> get_desktop_state --agent <your-id>
+   ```
+3. **Act deterministically** (1280x800 default viewport, lightweight eased cursor glide):
+   ```bash
+   agui open <name> --url https://github.com --agent <your-id>
+   agui click <name> 640 400 --agent <your-id>
+   agui type <name> "search query" --enter --agent <your-id>
+   agui key <name> ctrl+l --agent <your-id>
+   agui scroll <name> -5 --x 640 --y 400 --agent <your-id>
+   agui drag <name> 200 200 600 400 --agent <your-id>
+   ```
+4. **Playwright / browser-use hybrid**:
+   - Every mini-GUI running Chrome exposes `cdp_url` (`http://127.0.0.1:<cdp_port>`) in `agui ls --json`, so browser-use agents can attach via CDP while humans still watch live in the dark-zinc dashboard!
+
+## 4. Basic Desktop Apps for Testing
+
+```bash
+agui open <name> --app galculator --agent <your-id>
+agui open <name> --app mousepad --agent <your-id>
+agui open <name> --app xterm --agent <your-id>
+agui open <name> --app xcalc --agent <your-id>
+```
+
+## 5. Self-Help Inside CLI
+
+If you forget any flag or rule at runtime:
+```bash
+agui skill
+agui docs
+agui --help
+```
