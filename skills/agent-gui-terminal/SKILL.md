@@ -69,16 +69,29 @@ agui need-human <name> --agent <your-id> --reason "Please log into GitHub in Chr
 4. **Playwright / browser-use hybrid**:
    - Every mini-GUI running Chrome exposes `cdp_url` (`http://127.0.0.1:<cdp_port>`) in `agui ls --json`, so browser-use agents can attach via CDP while humans still watch live in the dark-zinc dashboard!
 
-## 4. Basic Desktop Apps for Testing
+## 4. Hyprland-Style Window Tiling & Fullscreen Control
+
+When working across multiple apps inside one GUI, use zero-overlap Hyprland-style master-stack tiling (or toggle true `1280x800` fullscreen when a dense web app needs the full screen):
 
 ```bash
-agui open <name> --app galculator --agent <your-id>
-agui open <name> --app mousepad --agent <your-id>
-agui open <name> --app xterm --agent <your-id>
-agui open <name> --app xcalc --agent <your-id>
+agui window <name> tile --agent <your-id>          # Auto master-stack / grid with 10px gaps
+agui window <name> fullscreen --agent <your-id>    # Full-bleed 1280x800 fullscreen
+agui window <name> unfullscreen --agent <your-id>  # Return to framed OS desktop
+agui window <name> left --title "Chrome" --agent <your-id>
+agui window <name> right --title "Terminal" --agent <your-id>
+agui window <name> focus --title "Mousepad" --agent <your-id>
 ```
 
-## 5. Self-Help Inside CLI
+## 5. Basic Desktop Apps for Testing
+
+```bash
+agui open <name> --app files --agent <your-id>       # Dark file manager (pcmanfm)
+agui open <name> --app terminal --agent <your-id>    # Dark terminal (xfce4-terminal)
+agui open <name> --app mousepad --agent <your-id>    # Dark notes/text editor
+agui open <name> --app galculator --agent <your-id>  # Dark calculator
+```
+
+## 6. Self-Help Inside CLI
 
 If you forget any flag or rule at runtime:
 ```bash
