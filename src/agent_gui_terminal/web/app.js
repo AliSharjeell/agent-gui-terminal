@@ -1,0 +1,270 @@
+(() => {
+  const grid = document.getElementById("grid");
+  const emptyEl = document.getElementById("empty");
+  const countsEl = document.getElementById("counts");
+  const modal = document.getElementById("modal");
+  const modalTitle = document.getElementById("modal-title");
+  const modalFrame = document.getElementById("modal-frame");
+  const modalRaw = document.getElementById("modal-raw");
+  const btnMode = document.getElementById("btn-mode");
+
+  const state = {
+    guis: new Map(),
+    filter: "all",
+    mode: "vnc", // "vnc" (interactive noVNC) or "snap" (ultra-low-CPU snapshot polling)
+    snapTimer: null,
+  };
+
+  function filteredGuis() {
+    const arr = Array.from(state.guis.values()).sort(
+      (a, b) => (a.is_master ? 0 : 1) - (b.is_master ? 0 : 1) || a.display_num - b.display_num
+    );
+    if (state.filter === "active") {
+      return arr.filter((g) => g.lease || g.status === "busy" || g.status === "needs_human");
+    }
+    if (state.filter === "human") {
+      return arr.filter((g) => g.status === "needs_human");
+    }
+    return arr;
+  }
+
+  function updateCounts() {
+    const all = Array.from(state.guis.values());
+    const active = all.filter((g) => g.lease || g.status === "busy" || g.status === "needs_human").length;
+    countsEl.textContent = `${active} active · ${all.length} total`;
+  }
+
+  function tileMetaText(gui) {
+    const owner = gui.lease ? gui.lease.agent_id : gui.is_master ? "master" : "free";
+    const action = gui.lease?.last_action || gui.active_app || "";
+    return action ? `${owner} · ${action}` : owner;
+  }
+
+  function createTile(gui) {
+    const el = document.createElement("div");
+    el.className = "tile";
+    el.dataset.name = gui.name;
+    el.innerHTML = `
+      <div class="screen-wrap">
+        <div class="media-slot" style="width:100%;height:100%"></div>
+        <div class="cursor-layer">
+          <div class="agent-cursor"></div>
+        </div>
+      </div>
+      <div class="human-banner" style="display:none">
+        <span class="human-reason"></span>
+        <button class="amber btn-resume">hand back</button>
+      </div>
+      <div class="bar">
+        <div class="bar-left">
+          <span class="dot"></span>
+          <span class="name"></span>
+          <span class="sub"></span>
+        </div>
+        <div class="bar-right tile-actions">
+          <button class="btn-expand">expand</button>
+          <button class="btn-stop">stop</button>
+        </div>
+      </div>
+    `;
+
+    el.querySelector(".btn-expand").addEventListener("click", () => openModal(gui.name));
+    el.querySelector(".btn-stop").addEventListener("click", async () => {
+      await fetch(`/api/guis/${encodeURIComponent(gui.name)}?force=true`, { method: "DELETE" });
+    });
+    el.querySelector(".btn-resume").addEventListener("click", async () => {
+      await fetch(`/api/guis/${encodeURIComponent(gui.name)}/resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+    });
+
+    mountMedia(el, gui);
+    patchTile(el, gui);
+    return el;
+  }
+
+  function mountMedia(el, gui) {
+    const slot = el.querySelector(".media-slot");
+    slot.innerHTML = "";
+    if (state.mode === "vnc") {
+      const iframe = document.createElement("iframe");
+      iframe.src = gui.novnc_url;
+      iframe.allow = "clipboard-read; clipboard-write";
+      slot.appendChild(iframe);
+    } else {
+      const img = document.createElement("img");
+      img.className = "live-shot";
+      img.src = `/api/guis/${encodeURIComponent(gui.name)}/screenshot?fmt=jpg&max_width=768&quality=70&t=${Date.now()}`;
+      img.addEventListener("click", () => openModal(gui.name));
+      slot.appendChild(img);
+    }
+  }
+
+  function patchTile(el, gui) {
+    el.classList.toggle("needs-human", gui.status === "needs_human");
+    const dot = el.querySelector(".dot");
+    dot.className = `dot ${gui.status}`;
+    el.querySelector(".name").textContent = `${gui.name} ${gui.display}`;
+    el.querySelector(".sub").textContent = tileMetaText(gui);
+
+    const banner = el.querySelector(".human-banner");
+    if (gui.status === "needs_human" && gui.human_request) {
+      banner.style.display = "flex";
+      el.querySelector(".human-reason").textContent = `human needed: ${gui.human_request.reason}`;
+    } else {
+      banner.style.display = "none";
+    }
+  }
+
+  function applyCursor(name, x, y, event, clickSeq) {
+    const gui = state.guis.get(name);
+    const tile = grid.querySelector(`.tile[data-name="${CSS.escape(name)}"]`);
+    if (!gui || !tile) return;
+
+    const wrap = tile.querySelector(".screen-wrap");
+    const layer = tile.querySelector(".cursor-layer");
+    const cursorEl = tile.querySelector(".agent-cursor");
+    const rect = wrap.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    const px = Math.max(0, Math.min(rect.width, (x / Math.max(1, gui.width)) * rect.width));
+    const py = Math.max(0, Math.min(rect.height, (y / Math.max(1, gui.height)) * rect.height));
+
+    cursorEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+    cursorEl.classList.add("visible");
+
+    clearTimeout(cursorEl._hideTimer);
+    cursorEl._hideTimer = setTimeout(() => cursorEl.classList.remove("visible"), 4500);
+
+    if (event === "click" || event === "right_click" || event === "double_click") {
+      const ripple = document.createElement("div");
+      ripple.className = "click-ripple";
+      ripple.style.left = `${px.toFixed(1)}px`;
+      ripple.style.top = `${py.toFixed(1)}px`;
+      layer.appendChild(ripple);
+      setTimeout(() => ripple.remove(), 420);
+    }
+  }
+
+  function reconcile() {
+    updateCounts();
+    const list = filteredGuis();
+    const wanted = new Set(list.map((g) => g.name));
+
+    for (const child of Array.from(grid.children)) {
+      if (!wanted.has(child.dataset.name)) {
+        child.remove();
+      }
+    }
+
+    for (const gui of list) {
+      let tile = grid.querySelector(`.tile[data-name="${CSS.escape(gui.name)}"]`);
+      if (!tile) {
+        tile = createTile(gui);
+        grid.appendChild(tile);
+      } else {
+        patchTile(tile, gui);
+      }
+    }
+
+    emptyEl.style.display = list.length ? "none" : "block";
+  }
+
+  function openModal(name) {
+    const gui = state.guis.get(name);
+    if (!gui) return;
+    modalTitle.textContent = `${gui.name} (${gui.display}) · ${tileMetaText(gui)}`;
+    modalFrame.src = gui.novnc_url;
+    modalRaw.href = gui.novnc_url;
+    modal.classList.add("open");
+  }
+
+  function closeModal() {
+    modal.classList.remove("open");
+    modalFrame.src = "about:blank";
+  }
+
+  document.getElementById("modal-close").addEventListener("click", closeModal);
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modal.classList.contains("open")) closeModal();
+  });
+
+  document.querySelectorAll(".filters button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".filters button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.filter = btn.dataset.filter;
+      reconcile();
+    });
+  });
+
+  btnMode.addEventListener("click", () => {
+    state.mode = state.mode === "vnc" ? "snap" : "vnc";
+    btnMode.textContent = `mode: ${state.mode}`;
+    for (const tile of Array.from(grid.children)) {
+      const gui = state.guis.get(tile.dataset.name);
+      if (gui) mountMedia(tile, gui);
+    }
+    syncSnapLoop();
+  });
+
+  function syncSnapLoop() {
+    clearInterval(state.snapTimer);
+    if (state.mode !== "snap") return;
+    state.snapTimer = setInterval(() => {
+      for (const tile of Array.from(grid.children)) {
+        const img = tile.querySelector("img.live-shot");
+        if (img) {
+          const name = tile.dataset.name;
+          img.src = `/api/guis/${encodeURIComponent(name)}/screenshot?fmt=jpg&max_width=768&quality=70&t=${Date.now()}`;
+        }
+      }
+    }, 900);
+  }
+
+  document.getElementById("btn-master").addEventListener("click", async () => {
+    await fetch("/api/guis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "master", is_master: true, from_master: false }),
+    });
+  });
+
+  document.getElementById("btn-new").addEventListener("click", async () => {
+    await fetch("/api/guis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from_master: true }),
+    });
+  });
+
+  function connectSSE() {
+    const es = new EventSource("/api/events");
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "snapshot") {
+          state.guis.clear();
+          for (const g of msg.guis || []) state.guis.set(g.name, g);
+          reconcile();
+        } else if (msg.session) {
+          state.guis.set(msg.session.name, msg.session);
+          reconcile();
+        } else if (msg.type === "session_stopped" && msg.name) {
+          state.guis.delete(msg.name);
+          reconcile();
+        } else if (msg.type === "cursor" && msg.name) {
+          applyCursor(msg.name, msg.x, msg.y, msg.event, msg.click_seq);
+        }
+      } catch (_) {}
+    };
+    es.onerror = () => {
+      es.close();
+      setTimeout(connectSSE, 2000);
+    };
+  }
+
+  connectSSE();
+})();
