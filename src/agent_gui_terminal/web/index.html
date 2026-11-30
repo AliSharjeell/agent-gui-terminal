@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>agui</title>
+  <style>
+    :root {
+      --bg: #09090b;          /* zinc-950 */
+      --surface: #0e0e11;     /* zinc-925 */
+      --border: #1e1e22;      /* zinc-850 */
+      --border-hi: #2e2e34;   /* zinc-800 */
+      --text: rgba(244, 244, 245, 0.72);
+      --text-muted: rgba(161, 161, 170, 0.56);   /* subtle zinc */
+      --text-faint: rgba(113, 113, 122, 0.48);   /* ultra-subtle zinc */
+      --dot-active: #34d399;
+      --dot-human: #fbbf24;
+      --dot-free: #3f3f46;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.4;
+      min-height: 100%;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Ultra-minimal 34px bar */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 34px;
+      padding: 0 12px;
+      background: rgba(9, 9, 11, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .left, .right, .filters {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand {
+      color: rgba(244, 244, 245, 0.8);
+      letter-spacing: 0.04em;
+      font-weight: 500;
+    }
+
+    .meta {
+      color: var(--text-faint);
+    }
+
+    button {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      font: inherit;
+      padding: 2px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+    }
+
+    button:hover {
+      color: rgba(244, 244, 245, 0.88);
+      border-color: var(--border-hi);
+      background: rgba(39, 39, 42, 0.35);
+    }
+
+    button.active {
+      color: rgba(244, 244, 245, 0.88);
+      border-color: var(--border-hi);
+    }
+
+    button.amber {
+      color: #fbbf24;
+      border-color: rgba(251, 191, 36, 0.25);
+    }
+
+    button.amber:hover {
+      background: rgba(251, 191, 36, 0.08);
+      border-color: rgba(251, 191, 36, 0.45);
+    }
+
+    main {
+      padding: 10px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
+      gap: 10px;
+    }
+
+    .empty {
+      padding: 80px 16px;
+      text-align: center;
+      color: var(--text-faint);
+    }
+
+    .tile {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 140ms ease;
+    }
+
+    .tile:hover {
+      border-color: var(--border-hi);
+    }
+
+    .tile.needs-human {
+      border-color: rgba(251, 191, 36, 0.35);
+    }
+
+    .screen-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      background: #050507;
+      overflow: hidden;
+    }
+
+    .screen-wrap iframe,
+    .screen-wrap img.live-shot {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+      object-fit: contain;
+      background: #050507;
+    }
+
+    /* Ultra-lightweight GPU-composited cursor & click-ripple overlay (0% CPU idle) */
+    .cursor-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .agent-cursor {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 10px;
+      height: 10px;
+      margin: -5px 0 0 -5px;
+      border-radius: 999px;
+      border: 1.5px solid rgba(244, 244, 245, 0.72);
+      background: rgba(244, 244, 245, 0.16);
+      will-change: transform, opacity;
+      transition: transform 130ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+      opacity: 0;
+    }
+
+    .agent-cursor.visible {
+      opacity: 1;
+    }
+
+    .click-ripple {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 22px;
+      height: 22px;
+      margin: -11px 0 0 -11px;
+      border-radius: 999px;
+      border: 1px solid rgba(244, 244, 245, 0.55);
+      pointer-events: none;
+      animation: agui-ripple 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    @keyframes agui-ripple {
+      0%   { transform: scale(0.35); opacity: 0.85; }
+      100% { transform: scale(1.9);  opacity: 0; }
+    }
+
+    .bar {
+      height: 28px;
+      padding: 0 9px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--bg);
+    }
+
+    .bar-left, .bar-right {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex: 0 0 auto;
+      background: var(--dot-free);
+    }
+
+    .dot.busy {
+      background: var(--dot-active);
+      box-shadow: 0 0 6px rgba(52, 211, 153, 0.45);
+    }
+
+    .dot.needs_human {
+      background: var(--dot-human);
+      box-shadow: 0 0 6px rgba(251, 191, 36, 0.45);
+    }
+
+    .name {
+      color: rgba(244, 244, 245, 0.8);
+      white-space: nowrap;
+    }
+
+    .sub {
+      color: var(--text-faint);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .human-banner {
+      padding: 5px 9px;
+      border-top: 1px solid rgba(251, 191, 36, 0.2);
+      background: rgba(251, 191, 36, 0.04);
+      color: rgba(251, 191, 36, 0.82);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .tile-actions {
+      opacity: 0.45;
+      transition: opacity 120ms ease;
+    }
+
+    .tile:hover .tile-actions {
+      opacity: 1;
+    }
+
+    /* Fullscreen focus modal */
+    .modal {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(9, 9, 11, 0.96);
+      display: none;
+      flex-direction: column;
+    }
+
+    .modal.open {
+      display: flex;
+    }
+
+    .modal-head {
+      height: 34px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .modal-body {
+      flex: 1;
+      position: relative;
+    }
+
+    .modal-body iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="left">
+      <span class="brand">agui</span>
+      <span class="meta" id="counts">0 active · 0 total</span>
+      <div class="filters">
+        <button data-filter="all" class="active">all</button>
+        <button data-filter="active">active</button>
+        <button data-filter="human">human</button>
+      </div>
+    </div>
+    <div class="right">
+      <button id="btn-mode" title="Toggle interactive noVNC vs ultra-low-CPU snapshot stream">mode: vnc</button>
+      <button id="btn-master">+ master</button>
+      <button id="btn-new">+ new</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="grid" class="grid"></div>
+    <div id="empty" class="empty" style="display:none">
+      no mini-guis running — spawn with <code>agui spawn --agent &lt;id&gt;</code> or click <code>+ new</code>
+    </div>
+  </main>
+
+  <div id="modal" class="modal">
+    <div class="modal-head">
+      <span id="modal-title" class="name"></span>
+      <div class="right">
+        <a id="modal-raw" target="_blank" style="color:var(--text-muted);text-decoration:none">open tab</a>
+        <button id="modal-close">esc</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <iframe id="modal-frame" allow="clipboard-read; clipboard-write"></iframe>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
