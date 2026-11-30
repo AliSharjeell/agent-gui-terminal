@@ -1,0 +1,397 @@
+"""Stdio Model Context Protocol (MCP) server for agent-gui-terminal.
+
+Exposes driver-only multi-GUI orchestration, exclusive agent leasing, smooth CUA
+primitives, trycua cua-driver forwarding, and human-in-the-loop handoff to any
+external MCP agent (Antigravity, Codex, Claude Code, Cursor, etc.).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import sys
+from typing import Any
+
+import httpx
+
+from . import __version__
+from .config import DAEMON_URL
+from .docs_content import get_skill_markdown
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "gui_get_skill",
+        "description": "Read the agent-gui-terminal operating manual and locking rules before driving GUIs.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "gui_list",
+        "description": "List all mini-GUIs, showing which agent exclusively owns each GUI, status (free/busy/needs_human), CDP URL, and live noVNC URL.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "active_only": {"type": "boolean", "default": False},
+                "needs_human": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "gui_spawn",
+        "description": "Create a new isolated mini-GUI exclusively leased to your agent_id. Pre-clones logged-in Chrome sessions from master by default.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["agent_id"],
+            "properties": {
+                "agent_id": {"type": "string", "description": "Your unique agent identifier."},
+                "name": {"type": "string", "description": "Optional GUI name."},
+                "from_master": {"type": "boolean", "default": True},
+                "url": {"type": "string", "description": "Optional initial URL to open in Chrome."},
+                "app": {"type": "string", "description": "Optional Linux desktop app to launch (galculator, mousepad, xterm, xcalc)."},
+                "width": {"type": "integer", "default": 1280},
+                "height": {"type": "integer", "default": 800},
+            },
+        },
+    },
+    {
+        "name": "gui_claim",
+        "description": "Acquire an exclusive lease on a free mini-GUI. Fails if another agent owns it.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_release",
+        "description": "Release your exclusive lease on a mini-GUI when finished.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_stop",
+        "description": "Stop and remove a mini-GUI you own.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_screenshot",
+        "description": "Capture a live PNG screenshot of a mini-GUI.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string"}},
+        },
+    },
+    {
+        "name": "gui_state",
+        "description": "Inspect open windows, cursor location, and available trycua cua-driver tools for a mini-GUI.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string"}},
+        },
+    },
+    {
+        "name": "gui_click",
+        "description": "Move smoothly and click at (x, y) inside a mini-GUI you own.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "x", "y"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left"},
+                "clicks": {"type": "integer", "default": 1},
+            },
+        },
+    },
+    {
+        "name": "gui_move",
+        "description": "Smoothly move the cursor to (x, y) inside a mini-GUI you own.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "x", "y"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": "gui_type",
+        "description": "Type text into the focused element of a mini-GUI you own.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "text"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "text": {"type": "string"},
+                "enter": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "gui_key",
+        "description": "Send an X11 key or shortcut (e.g. Return, ctrl+l, Escape) to a mini-GUI you own.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "keys"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "keys": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_scroll",
+        "description": "Scroll inside a mini-GUI you own (negative delta_y scrolls down).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "delta_y"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "delta_y": {"type": "integer"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": "gui_open",
+        "description": "Open a URL in Chrome or launch a basic desktop app (galculator, mousepad, xterm, xcalc) in a mini-GUI.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "url": {"type": "string"},
+                "app": {"type": "string"},
+                "command": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_need_human",
+        "description": "Pause automation and ask the human user to log into an app/browser, complete 2FA, or solve a CAPTCHA. Returns the live viewer URL to show the user.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "reason"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "reason": {"type": "string"},
+                "app_or_url": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_cua_tool",
+        "description": "Invoke any native trycua cua-driver MCP tool (e.g. get_desktop_state, get_window_state) scoped to a mini-GUI's X11 DISPLAY.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "tool"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "tool": {"type": "string"},
+                "arguments": {"type": "object", "default": {}},
+            },
+        },
+    },
+]
+
+
+def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    if tool_name == "gui_get_skill":
+        return {"content": [{"type": "text", "text": get_skill_markdown()}]}
+
+    if tool_name == "gui_screenshot":
+        resp = client.get(f"/api/guis/{args['name']}/screenshot", params={"fmt": "png"})
+        if resp.status_code != 200:
+            return {"isError": True, "content": [{"type": "text", "text": resp.text}]}
+        b64 = base64.b64encode(resp.content).decode("ascii")
+        return {
+            "content": [
+                {"type": "image", "data": b64, "mimeType": "image/png"},
+                {"type": "text", "text": f"Captured screenshot of '{args['name']}' ({len(resp.content)} bytes)."},
+            ]
+        }
+
+    method = "POST"
+    path = ""
+    payload: dict[str, Any] | None = None
+    params: dict[str, Any] | None = None
+
+    if tool_name == "gui_list":
+        method = "GET"
+        path = "/api/guis"
+        params = {
+            "active_only": args.get("active_only", False),
+            "needs_human": args.get("needs_human", False),
+        }
+    elif tool_name == "gui_spawn":
+        path = "/api/guis"
+        payload = {
+            "name": args.get("name"),
+            "agent_id": args["agent_id"],
+            "from_master": args.get("from_master", True),
+            "launch_browser": not bool(args.get("app")),
+            "url": args.get("url"),
+            "app": args.get("app"),
+            "width": args.get("width", 1280),
+            "height": args.get("height", 800),
+        }
+    elif tool_name == "gui_claim":
+        path = f"/api/guis/{args['name']}/claim"
+        payload = {"agent_id": args["agent_id"]}
+    elif tool_name == "gui_release":
+        path = f"/api/guis/{args['name']}/release"
+        payload = {"agent_id": args["agent_id"]}
+    elif tool_name == "gui_stop":
+        method = "DELETE"
+        path = f"/api/guis/{args['name']}"
+        params = {"agent_id": args["agent_id"]}
+    elif tool_name == "gui_state":
+        method = "GET"
+        path = f"/api/guis/{args['name']}/state"
+    elif tool_name == "gui_click":
+        path = f"/api/guis/{args['name']}/click"
+        payload = {
+            "x": args["x"],
+            "y": args["y"],
+            "button": args.get("button", "left"),
+            "clicks": args.get("clicks", 1),
+            "agent_id": args["agent_id"],
+            "smooth": True,
+        }
+    elif tool_name == "gui_move":
+        path = f"/api/guis/{args['name']}/move"
+        payload = {"x": args["x"], "y": args["y"], "agent_id": args["agent_id"], "smooth": True}
+    elif tool_name == "gui_type":
+        path = f"/api/guis/{args['name']}/type"
+        payload = {"text": args["text"], "enter": args.get("enter", False), "agent_id": args["agent_id"]}
+    elif tool_name == "gui_key":
+        path = f"/api/guis/{args['name']}/key"
+        payload = {"keys": args["keys"], "agent_id": args["agent_id"]}
+    elif tool_name == "gui_scroll":
+        path = f"/api/guis/{args['name']}/scroll"
+        payload = {
+            "delta_y": args["delta_y"],
+            "x": args.get("x"),
+            "y": args.get("y"),
+            "agent_id": args["agent_id"],
+        }
+    elif tool_name == "gui_open":
+        path = f"/api/guis/{args['name']}/open"
+        payload = {
+            "url": args.get("url"),
+            "app": args.get("app"),
+            "command": args.get("command"),
+            "agent_id": args["agent_id"],
+        }
+    elif tool_name == "gui_need_human":
+        path = f"/api/guis/{args['name']}/need-human"
+        payload = {
+            "reason": args["reason"],
+            "agent_id": args["agent_id"],
+            "app_or_url": args.get("app_or_url"),
+        }
+    elif tool_name == "gui_cua_tool":
+        path = f"/api/guis/{args['name']}/cua-tool"
+        payload = {
+            "tool": args["tool"],
+            "arguments": args.get("arguments", {}),
+            "agent_id": args["agent_id"],
+        }
+    else:
+        return {"isError": True, "content": [{"type": "text", "text": f"Unknown tool: {tool_name}"}]}
+
+    resp = client.request(method, path, json=payload, params=params)
+    text = resp.text
+    try:
+        text = json.dumps(resp.json(), indent=2)
+    except Exception:
+        pass
+    return {"isError": resp.status_code >= 400, "content": [{"type": "text", "text": text}]}
+
+
+def run_mcp_stdio() -> None:
+    """Serve JSON-RPC 2.0 MCP messages over stdin/stdout."""
+    client = httpx.Client(base_url=DAEMON_URL, timeout=30.0)
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            req_id = req.get("id")
+            method = req.get("method", "")
+            params = req.get("params") or {}
+
+            if method == "notifications/initialized":
+                continue
+
+            if method == "initialize":
+                result = {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "agent-gui-terminal", "version": __version__},
+                }
+            elif method == "tools/list":
+                result = {"tools": TOOLS}
+            elif method == "tools/call":
+                result = _handle_tool_call(client, params.get("name", ""), params.get("arguments") or {})
+            elif method == "ping":
+                result = {}
+            else:
+                if req_id is not None:
+                    err = {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32601, "message": f"Method not found: {method}"},
+                    }
+                    sys.stdout.write(json.dumps(err) + "\n")
+                    sys.stdout.flush()
+                continue
+
+            if req_id is not None:
+                resp_obj = {"jsonrpc": "2.0", "id": req_id, "result": result}
+                sys.stdout.write(json.dumps(resp_obj) + "\n")
+                sys.stdout.flush()
+    finally:
+        client.close()
+
+
+def main() -> None:
+    run_mcp_stdio()
+
+
+if __name__ == "__main__":
+    main()
