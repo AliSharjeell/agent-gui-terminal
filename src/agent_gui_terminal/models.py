@@ -161,3 +161,20 @@ class NeedHumanRequest(BaseModel):
 
 class ResumeHumanRequest(BaseModel):
     note: str | None = None
+
+
+class WindowActionRequest(BaseModel):
+    action: Literal[
+        "tile",
+        "fullscreen",
+        "unfullscreen",
+        "maximize",
+        "left",
+        "right",
+        "focus",
+        "close",
+    ] = "tile"
+    window_id: str | None = None
+    title: str | None = None
+    gap: int = 10
+    agent_id: str | None = None
