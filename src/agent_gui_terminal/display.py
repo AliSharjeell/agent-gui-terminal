@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -67,6 +68,83 @@ def _pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def _port_open(host: str, port: int, timeout: float = 0.25) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _wait_for_port(host: str, port: int, timeout: float = 4.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _port_open(host, port):
+            return True
+        time.sleep(0.08)
+    return False
+
+
+def is_display_alive(pids: dict[str, int], display_num: int) -> bool:
+    """Return True only if Xvfb PID and its X11 Unix socket are actually alive."""
+    xvfb_pid = pids.get("xvfb", 0)
+    if not _pid_alive(xvfb_pid):
+        return False
+    return Path(f"/tmp/.X11-unix/X{display_num}").exists()
+
+
+def ensure_vnc_bridges_alive(
+    *,
+    session_name: str,
+    display: str,
+    dbus_address: str | None,
+    vnc_port: int,
+    novnc_port: int,
+    pids: dict[str, int],
+) -> bool:
+    """Self-heal x11vnc or websockify if either died while Xvfb is still alive. Returns True if updated."""
+    changed = False
+    env = _x11_env(display, dbus_address)
+
+    if shutil.which("x11vnc") and (not _pid_alive(pids.get("x11vnc", 0)) or not _port_open("127.0.0.1", vnc_port)):
+        vnc_cmd = [
+            "x11vnc",
+            "-display",
+            display,
+            "-rfbport",
+            str(vnc_port),
+            "-localhost",
+            "-forever",
+            "-shared",
+            "-nopw",
+            "-noxdamage",
+            "-xkb",
+            "-cursor",
+            "arrow",
+            "-quiet",
+        ]
+        pids["x11vnc"] = _spawn_bg(vnc_cmd, env, session_name, "x11vnc")
+        _wait_for_port("127.0.0.1", vnc_port, timeout=4.0)
+        changed = True
+
+    if (
+        shutil.which("websockify")
+        and Path("/usr/share/novnc").exists()
+        and (not _pid_alive(pids.get("novnc", 0)) or not _port_open("127.0.0.1", novnc_port))
+    ):
+        novnc_cmd = [
+            "websockify",
+            "--web=/usr/share/novnc",
+            f"127.0.0.1:{novnc_port}",
+            f"127.0.0.1:{vnc_port}",
+        ]
+        pids["novnc"] = _spawn_bg(novnc_cmd, env, session_name, "novnc")
+        _wait_for_port("127.0.0.1", novnc_port, timeout=4.0)
+        changed = True
+
+    return changed
 
 
 def _kill_pid(pid: int) -> None:
@@ -229,7 +307,7 @@ def start_virtual_desktop(
         pids["dock"] = _spawn_bg(["tint2", "-c", str(dock_rc)], base_env, session_name, "dock")
         time.sleep(0.2)
 
-    # 5. Start x11vnc (localhost-only, lightweight, real cursor visible)
+    # 5. Start x11vnc (localhost-only, lightweight, real cursor visible) and wait for port
     if shutil.which("x11vnc"):
         vnc_cmd = [
             "x11vnc",
@@ -248,9 +326,9 @@ def start_virtual_desktop(
             "-quiet",
         ]
         pids["x11vnc"] = _spawn_bg(vnc_cmd, base_env, session_name, "x11vnc")
-        time.sleep(0.25)
+        _wait_for_port("127.0.0.1", vnc_port, timeout=4.0)
 
-    # 6. Start websockify + noVNC for browser live view
+    # 6. Start websockify + noVNC for browser live view and wait until TCP port accepts connections
     if shutil.which("websockify") and Path("/usr/share/novnc").exists():
         novnc_cmd = [
             "websockify",
@@ -259,6 +337,7 @@ def start_virtual_desktop(
             f"127.0.0.1:{vnc_port}",
         ]
         pids["novnc"] = _spawn_bg(novnc_cmd, base_env, session_name, "novnc")
+        _wait_for_port("127.0.0.1", novnc_port, timeout=4.0)
 
     return pids, dbus_address
 
