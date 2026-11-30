@@ -63,27 +63,33 @@ def _ensure_daemon() -> None:
 
     sys_name = platform.system().lower()
     if sys_name == "windows":
-        # Start daemon inside WSL2 as a detached background process (keeps WSL2 alive cleanly)
+        # Prefer systemd user unit inside WSL2 so daemon + mini-GUIs survive ephemeral shells
+        wsl_launch = (
+            'export PATH="$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:$PATH"; '
+            'mkdir -p "$HOME/.agent-gui-terminal/logs"; '
+            'if command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then '
+            '  systemctl --user stop agui-daemon.service >/dev/null 2>&1 || true; '
+            '  systemctl --user reset-failed agui-daemon.service >/dev/null 2>&1 || true; '
+            '  systemd-run --user --unit=agui-daemon --collect '
+            '    --property=KillMode=process '
+            '    --setenv=PATH="$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:/usr/local/bin:/usr/bin:/bin" '
+            '    /bin/bash -lc \'exec "$HOME/.agent-gui-terminal/venv/bin/agui-daemon" >> "$HOME/.agent-gui-terminal/logs/daemon.log" 2>&1\'; '
+            'else '
+            '  nohup setsid "$HOME/.agent-gui-terminal/venv/bin/agui-daemon" '
+            '    >> "$HOME/.agent-gui-terminal/logs/daemon.log" 2>&1 < /dev/null & '
+            'fi'
+        )
         creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
             subprocess, "CREATE_NO_WINDOW", 0
         )
-        subprocess.Popen(
-            [
-                "wsl",
-                "-d",
-                WSL_DISTRO,
-                "--",
-                "bash",
-                "-lc",
-                'export PATH="$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:$PATH"; '
-                'mkdir -p "$HOME/.agent-gui-terminal/logs"; '
-                'exec "$HOME/.agent-gui-terminal/venv/bin/agui-daemon" '
-                '>> "$HOME/.agent-gui-terminal/logs/daemon.log" 2>&1',
-            ],
+        subprocess.run(
+            ["wsl", "-d", WSL_DISTRO, "--", "bash", "-lc", wsl_launch],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=creationflags,
+            check=False,
+            timeout=10,
         )
     elif sys_name == "linux":
         log_dir = Path.home() / ".agent-gui-terminal" / "logs"
