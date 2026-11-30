@@ -8,12 +8,22 @@
   const modalRaw = document.getElementById("modal-raw");
   const btnMode = document.getElementById("btn-mode");
 
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialMode = urlParams.get("mode") === "snap" ? "snap" : "vnc";
+  const initialFilter = ["all", "active", "human"].includes(urlParams.get("filter"))
+    ? urlParams.get("filter")
+    : "all";
+
   const state = {
     guis: new Map(),
-    filter: "all",
-    mode: "vnc", // "vnc" (interactive noVNC) or "snap" (ultra-low-CPU snapshot polling)
+    filter: initialFilter,
+    mode: initialMode, // "vnc" (interactive noVNC) or "snap" (ultra-low-CPU snapshot polling)
     snapTimer: null,
   };
+  btnMode.textContent = `mode: ${state.mode}`;
+  if (state.mode === "snap") {
+    syncSnapLoop();
+  }
 
   function filteredGuis() {
     const arr = Array.from(state.guis.values()).sort(
@@ -266,5 +276,21 @@
     };
   }
 
-  connectSSE();
+  async function boot() {
+    try {
+      const res = await fetch("/api/guis");
+      const data = await res.json();
+      state.guis.clear();
+      for (const g of data.guis || []) state.guis.set(g.name, g);
+      reconcile();
+      for (const g of data.guis || []) {
+        if (g.cursor && (g.cursor.x > 0 || g.cursor.y > 0)) {
+          applyCursor(g.name, g.cursor.x, g.cursor.y, g.cursor.last_event, g.cursor.click_seq);
+        }
+      }
+    } catch (_) {}
+    connectSSE();
+  }
+
+  boot();
 })();
