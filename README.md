@@ -15,29 +15,6 @@ Watch 6+ agents drive Chrome and desktop apps live in a minimal dark zinc grid, 
 
 ---
 
-## Screenshots
-
-### Minimal Dark Zinc 6-GUI Multi-Agent Grid (`http://127.0.0.1:7800`)
-![6-GUI dark zinc dashboard](assets/dashboard-dark-zinc.png)
-
-### Mini-OS Desktops (`1280×800` · Mountain Wallpaper · macOS Bar & Papirus Dock · Hyprland-Style Tiling)
-
-<p align="center">
-  <img src="assets/mini-os-desktop.png" width="49%" alt="Mini-OS desktop with wallpaper, macOS top bar, and Papirus app dock" />
-  <img src="assets/mini-gui-tiled.png" width="49%" alt="Hyprland-style master-stack tiling across Terminal, Files, and Calculator" />
-  <br/>
-  <sub>macOS-style top menu bar + floating Papirus app dock &nbsp;&bull;&nbsp; Hyprland-style master-stack tiling (<code>agui window &lt;name&gt; tile</code>)</sub>
-</p>
-
-<p align="center">
-  <img src="assets/mini-gui-browser.png" width="49%" alt="Chrome browser-use mini-GUI with CDP and AT-SPI" />
-  <img src="assets/mini-gui-apps.png" width="49%" alt="Dark GTK desktop apps with AguiDark macOS traffic-light titlebars" />
-  <br/>
-  <sub>Chrome browser-use desktop (CDP + AT-SPI) &nbsp;&bull;&nbsp; Dark GTK apps with AguiDark traffic-light window controls</sub>
-</p>
-
----
-
 ## Single-Line Installation
 
 ### Windows (PowerShell / Windows Terminal + WSL2 Ubuntu)
