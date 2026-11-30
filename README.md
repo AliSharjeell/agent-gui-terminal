@@ -1,32 +1,46 @@
-# agent-gui-terminal (`agui`)
+<h1 align="center">agent-gui-terminal (<code>agui</code>)</h1>
 
-Lightweight, driver-only **multi-GUI virtual desktop orchestrator** for computer-use & browser-use agents — unified for **Windows Terminal (WSL2)**, **native Linux**, and **macOS**.
+<p align="center">
+Spawn isolated, macOS-styled Linux mini-OS desktops from your terminal — built for <strong>Windows (WSL2)</strong>, <strong>native Linux</strong>, and <strong>macOS</strong>.<br/>
+Watch 6+ agents drive Chrome and desktop apps live in a minimal dark zinc grid, control them inside your terminal, tile windows Hyprland-style, and share logged-in sessions with zero mouse stealing.
+</p>
 
-Spawn multiple isolated `1280×800` X11 mini-desktops (`Xvfb + Openbox + x11vnc + noVNC + Chrome + basic Linux apps + trycua cua-driver`) with **zero mouse stealing**, **strict exclusive agent leasing** (no two agents can ever collide on one GUI), **shared logged-in Chrome sessions**, **human-in-the-loop login handoff**, **in-terminal live control (`agui attach`)**, and an ultra-minimal **dark zinc real-time web grid**.
+<p align="center">
+  <img src="assets/agent-grid-demo.gif" width="100%" alt="6 concurrent mini-OS GUIs driven live by agents in minimal dark zinc grid" />
+  <br/>
+  <sub>Live 3×2 multi-agent grid: 6 isolated mini-GUIs running Chrome, Mousepad, Galculator, Files, Terminal, and a human-in-the-loop GitHub login with smooth low-CPU cursor glide &amp; click-ripple overlays</sub>
+</p>
 
-> **Driver-only by design:** No LLM runs inside any GUI. External agents (Antigravity, Codex, Claude Code, Cursor, or custom CUA loops) drive the GUIs via `agui` CLI, REST API, `agui-mcp`, Chrome CDP, or `trycua` `cua-driver`.
+> **Driver-only by design:** No LLM runs inside any GUI. External agents (Antigravity, Codex, Claude Code, Cursor, or custom CUA loops) drive the desktops via `agui` CLI, REST API, `agui-mcp`, Chrome CDP, or `trycua` `cua-driver`.
 
 ---
 
 ## Screenshots
 
-### Minimal Dark Zinc Multi-GUI Live Dashboard (`http://127.0.0.1:7800`)
-*3 concurrent isolated mini-GUIs: Chrome (`:101`, leased by `codex-1`), Mousepad + Galculator (`:102`, leased by `agy-2`), and GitHub login paused with `needs_human` handoff (`:103`, leased by `claude-3`), with low-CPU GPU-composited cursor glide & click-ripple overlays.*
+### Minimal Dark Zinc 6-GUI Multi-Agent Grid (`http://127.0.0.1:7800`)
+![6-GUI dark zinc dashboard](assets/dashboard-dark-zinc.png)
 
-![Minimal dark zinc live web dashboard](assets/dashboard-dark-zinc.png)
+### Mini-OS Desktops (`1280×800` · Mountain Wallpaper · macOS Bar & Papirus Dock · Hyprland-Style Tiling)
 
-### Isolated Mini-GUIs (`1280×800`, CUA + Browser-Use Tuned)
+<p align="center">
+  <img src="assets/mini-os-desktop.png" width="49%" alt="Mini-OS desktop with wallpaper, macOS top bar, and Papirus app dock" />
+  <img src="assets/mini-gui-tiled.png" width="49%" alt="Hyprland-style master-stack tiling across Terminal, Files, and Calculator" />
+  <br/>
+  <sub>macOS-style top menu bar + floating Papirus app dock &nbsp;&bull;&nbsp; Hyprland-style master-stack tiling (<code>agui window &lt;name&gt; tile</code>)</sub>
+</p>
 
-| Browser-Use Mini-GUI (`:101`, Chrome + CDP + AT-SPI) | Desktop Apps Mini-GUI (`:102`, Mousepad + Galculator) |
-| :---: | :---: |
-| ![Chrome mini-GUI](assets/mini-gui-browser.png) | ![Desktop apps mini-GUI](assets/mini-gui-apps.png) |
+<p align="center">
+  <img src="assets/mini-gui-browser.png" width="49%" alt="Chrome browser-use mini-GUI with CDP and AT-SPI" />
+  <img src="assets/mini-gui-apps.png" width="49%" alt="Dark GTK desktop apps with AguiDark macOS traffic-light titlebars" />
+  <br/>
+  <sub>Chrome browser-use desktop (CDP + AT-SPI) &nbsp;&bull;&nbsp; Dark GTK apps with AguiDark traffic-light window controls</sub>
+</p>
 
 ---
 
 ## Single-Line Installation
 
 ### Windows (PowerShell / Windows Terminal + WSL2 Ubuntu)
-
 ```powershell
 irm https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.ps1 | iex
 ```
@@ -36,8 +50,7 @@ irm https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/insta
 gh api repos/AliSharjeell/agent-gui-terminal/contents/install.ps1 -H "Accept: application/vnd.github.raw" | iex
 ```
 
-### Native Linux & macOS (bash / zsh)
-
+### Native Linux & macOS (Terminal)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.sh | bash
 ```
@@ -47,11 +60,13 @@ curl -fsSL https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/mai
 gh api repos/AliSharjeell/agent-gui-terminal/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
 ```
 
+Once installed, just type **`agui`** in any terminal for the interactive **Easy Mode Control Center** (↑/↓ arrows + single-key actions — no flags to memorize!).
+
 | Platform | Runtime Backend |
 | :--- | :--- |
-| **Windows 10/11** | Native Windows Terminal `agui` CLI + auto-managed WSL2 Ubuntu Xvfb/Openbox/noVNC/`cua-driver` daemon |
-| **Native Linux** | Direct host `Xvfb` + `Openbox` + `x11vnc` + `noVNC` + Chrome + `trycua` `cua-driver` (Debian/Ubuntu, Fedora, Arch) |
-| **macOS** | Native macOS `agui` CLI + lightweight multi-arch Ubuntu container (`docker/Dockerfile`, works with OrbStack / Colima / Docker) + native `cua-driver` |
+| **Windows 10/11** | Native Windows Terminal `agui` CLI + auto-managed WSL2 Ubuntu `Xvfb`/Openbox/noVNC/`cua-driver` daemon |
+| **Native Linux** | Direct host `Xvfb` + `AguiDark` Openbox + macOS bar & Papirus dock (`tint2`) + `noVNC` + Chrome + `trycua` `cua-driver` |
+| **macOS** | Native macOS `agui` CLI + lightweight multi-arch Ubuntu runtime container (`docker/Dockerfile`, OrbStack / Colima / Docker) + native `cua-driver` |
 
 ---
 
@@ -66,7 +81,7 @@ Install and use `agent-gui-terminal` (`agui`) to control isolated virtual deskto
 2. Read the built-in agent skill first by running: `agui skill`
 3. Always pass a unique `--agent <your-agent-id>` on every command.
 4. Run `agui ls --json` before acting. Never touch a GUI owned by another agent — if occupied, spawn your own isolated GUI with `agui spawn --agent <your-agent-id> --from-master --json`.
-5. Use `agui shot`, `agui state`, `agui cua <name> <tool>` (trycua cua-driver), `agui click`, `agui type`, `agui open`, or attach Playwright/browser-use to the GUI's `cdp_url`.
+5. Use `agui shot`, `agui state`, `agui cua <name> <tool>` (trycua cua-driver), `agui window <name> tile|fullscreen`, `agui click`, `agui type`, `agui open`, or attach Playwright/browser-use to the GUI's `cdp_url`.
 6. If any app or website requires login, 2FA, passkey, or CAPTCHA, immediately run `agui need-human <name> --agent <your-agent-id> --reason "Please log into <app>"` and return the live viewer link to the user so they can sign in and hand it back.
 7. When done, run `agui release <name> --agent <your-agent-id>` or `agui stop <name> --agent <your-agent-id>`.
 ```
@@ -75,37 +90,32 @@ Install and use `agent-gui-terminal` (`agui`) to control isolated virtual deskto
 
 ## Key Features
 
-- **Strict Exclusive Multi-Agent Leasing**: Every GUI tracks `status` (`free` | `busy` | `needs_human`), `lease.agent_id`, and `last_action`. Attempts by a second agent return HTTP `409 Conflict` with instructions to spawn a fresh GUI — no two agents can ever share one GUI.
-- **Real-Time Active Monitoring**:
-  - `agui ls --active` lists only GUIs actively driven by agents or waiting on human input.
-  - `agui view` opens the minimal dark zinc dashboard (`http://127.0.0.1:7800`) with `all` / `active` / `human` filters, live noVNC or low-CPU `mode: snap` tiles, and lightweight CSS cursor glide + click-ripple overlays.
-- **Direct In-Terminal Live Control**: `agui attach <name>` (or `--sixel` for Windows Terminal 1.22+ / iTerm2 / WezTerm) streams the GUI right inside your terminal pane with mouse clicks, scroll, and keyboard forwarding (`Ctrl+]` to detach).
-- **Shared Logged-in Browser Sessions**:
-  - Run `agui master` once to log into your accounts in Chrome (`--password-store=basic`).
-  - Every `agui spawn --from-master` fast-clones cookies, Local Storage, and IndexedDB in <1s while stripping caches and `SingletonLock`.
-  - Push fresh logins back to `master` anytime via `agui sync-back <name>`.
-- **`trycua` `cua-driver` + Browser-Use Ready**:
-  - Each mini-GUI runs an isolated D-Bus + AT-SPI session so `trycua`'s Rust `cua-driver` exposes 60+ native desktop/accessibility tools (`agui state <name>`, `agui cua-doctor <name>`, `agui cua <name> <tool>`).
-  - Chrome runs full-bleed at `1280×800` with `--force-renderer-accessibility` and a dedicated `cdp_url` (`http://127.0.0.1:922N`) per mini-GUI.
-- **Human-in-the-Loop Login Handoff**: `agui need-human <name> --reason "Please log into GitHub"` pauses agent mutations (`423 Locked`), surfaces an amber banner in the dashboard, and returns a ready-to-share message + live link. Click **hand back** (or run `agui resume <name>`) to resume.
-- **Built-in Agent Skills & Docs**: `agui skill`, `agui docs`, `skills/agent-gui-terminal/SKILL.md`, and `AGENTS.md` keep external agents from getting stuck.
-- **Basic Linux Desktop Apps Included**: Test non-browser CUA workflows immediately with `galculator`, `mousepad`, `xterm`, `xcalc`, and `xclock`.
+- **Easy Mode Terminal TUI (`agui`)**: Type bare `agui` in any terminal to browse live GUIs with arrow keys and press one key to `enter` attach, `v` open web grid, `n` spawn new, `m` open master login, `t` tile windows, `f` toggle fullscreen, `h` hand back to agent, `s` sync cookies, or `x` stop.
+- **macOS-Style Lightweight Mini-OS**: Every mini-GUI runs `1280×800` `Xvfb` + mountain landscape wallpaper (`feh`) + `AguiDark` Openbox traffic-light titlebars + `26px` macOS-style top menu bar + centered floating `Papirus-Dark` app dock (Browser, Files, Terminal, Notes, Calculator) + `Adwaita-dark` GTK3 theme — ~25 MB RAM overhead, zero compositor bloat.
+- **Hyprland-Style Tiling + Instant Fullscreen**: `agui window <name> tile` snaps open windows into zero-overlap master-stack / grid tiles with `10px` gaps so agents never fight overlapping windows; `agui window <name> fullscreen` expands any window to full-bleed `1280×800` when a web app needs the whole screen.
+- **Strict Exclusive Multi-Agent Leasing**: Every GUI tracks `status` (`free` | `busy` | `needs_human`), `lease.agent_id`, and `last_action`. A second agent trying to touch an occupied GUI gets HTTP `409 Conflict` with instructions to spawn a fresh GUI — no two agents can ever share one GUI.
+- **Minimal Dark Zinc Live Grid + Low-CPU Cursor Animations**: `http://127.0.0.1:7800` shows all active GUIs in pure `#09090b` dark zinc with `all` / `active` / `human` filters, live interactive `noVNC` or low-CPU `mode: snap`, and GPU-composited CSS cursor glide + click-ripple rings over SSE.
+- **Direct In-Terminal Live Control**: `agui attach <name>` (with `--sixel` for Windows Terminal 1.22+ / iTerm2 / WezTerm + truecolor ANSI half-block fallback) streams the GUI right inside your terminal with SGR mouse clicks, scroll, and keyboard forwarding (`Ctrl+]` to detach).
+- **Shared Logged-in Browser Sessions**: Log in once via `agui master` (`--password-store=basic`). Every `agui spawn --from-master` fast-clones cookies, Local Storage, and IndexedDB in <1s while stripping caches and `SingletonLock`, plus `agui sync-back <name>` pushes fresh logins back to `master`.
+- **`trycua` `cua-driver` + Browser-Use Ready**: Isolated per-display D-Bus/AT-SPI exposes 60+ native `trycua` `cua-driver` tools (`agui state`, `agui cua-doctor`, `agui cua <name> <tool>`), plus every Chrome mini-GUI exposes its own `cdp_url` (`http://127.0.0.1:922N`).
+- **Human-in-the-Loop Login Handoff**: `agui need-human <name> --reason "Please log into GitHub"` pauses agent mutations (`423 Locked`), surfaces an amber banner + **hand back** button in the dashboard, and gives the agent a ready-to-share message + live link.
 
 ---
 
 ## CLI Quick Reference
 
 ```bash
+agui                                                # Launch Easy Mode interactive TUI
 agui health                                         # Daemon & trycua cua-driver status
 agui master                                         # Start/open persistent master login GUI (:100)
 agui spawn --agent codex-1 --from-master            # Spawn isolated pre-logged-in GUI (:101+)
-agui ls                                             # List all mini-GUIs, leases, CDP & live URLs
-agui ls --active                                    # List only actively used / needs-human GUIs
-agui view                                           # Open minimal dark-zinc live web dashboard
-agui view --pop                                     # Open dashboard in a borderless app window
-agui attach <name> [--sixel]                        # Watch & click/type directly inside terminal
+agui ls [--active] [--json]                         # List all or actively used mini-GUIs
+agui view [--pop]                                   # Open minimal dark-zinc live web dashboard
+agui attach <name> [--sixel]                        # Control live directly inside your terminal
+agui window <name> tile -a codex-1                  # Hyprland-style master-stack tiling (10px gaps)
+agui window <name> fullscreen -a codex-1            # Full-bleed 1280x800 fullscreen toggle
 agui open <name> --url https://github.com -a codex-1
-agui open <name> --app galculator -a codex-1        # Launch basic desktop app (mousepad, xterm, xcalc)
+agui open <name> --app files -a codex-1             # Built-in apps: files, terminal, mousepad, galculator
 agui shot <name> -o frame.png                       # Capture 1280x800 PNG screenshot
 agui click <name> 640 400 -a codex-1                # Smooth cursor glide + click
 agui type <name> "hello" --enter -a codex-1         # Type text
@@ -113,17 +123,17 @@ agui state <name>                                   # Windows, cursor & trycua c
 agui cua <name> list_windows -a codex-1             # Call any native trycua cua-driver tool
 agui need-human <name> -a codex-1 -r "Log into X"   # Request human login/2FA handoff
 agui resume <name>                                  # Hand GUI back to agent
-agui sync-back <name>                               # Copy fresh worker cookies back to master
+agui sync-back <name>                               # Sync fresh worker cookies back to master
 agui release <name> -a codex-1                      # Release exclusive lease
 agui stop <name> -a codex-1                         # Destroy mini-GUI
-agui skill / agui docs                              # Print embedded agent skill & docs
+agui skill / agui docs                              # Built-in agent operating manual
 ```
 
 ---
 
 ## MCP Server Configuration (`agui-mcp`)
 
-Add to Antigravity, Codex, Claude Code, or Cursor MCP config:
+Register `agui mcp` as a `stdio` MCP server in Antigravity, Codex, Claude Code, or Cursor (17 tools including `gui_window`, `gui_cua_tool`, `gui_need_human`, `gui_get_skill`):
 
 ```json
 {
