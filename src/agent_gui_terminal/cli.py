@@ -92,7 +92,7 @@ def _ensure_daemon() -> None:
             stderr=subprocess.DEVNULL,
             creationflags=creationflags,
             check=False,
-            timeout=10,
+            timeout=20,
         )
         if res.returncode != 0:
             subprocess.Popen(
@@ -123,7 +123,7 @@ def _ensure_daemon() -> None:
                 check=False,
             )
 
-    deadline = time.time() + 10.0
+    deadline = time.time() + 20.0
     while time.time() < deadline:
         if _daemon_healthy():
             return
