@@ -24,6 +24,12 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
   fonts-liberation \
   galculator \
   mousepad \
+  pcmanfm \
+  xfce4-terminal \
+  feh \
+  tint2 \
+  papirus-icon-theme \
+  gnome-themes-extra \
   xterm \
   x11-apps \
   curl \
