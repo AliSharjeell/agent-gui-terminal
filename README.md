@@ -1,7 +1,7 @@
 <h1 align="center">agent-gui-terminal (<code>agui</code>)</h1>
 
 <p align="center">
-Spawn isolated, macOS-styled Linux mini-OS desktops from your terminal — built for <strong>Windows (WSL2)</strong>, <strong>native Linux</strong>, and <strong>macOS</strong>.<br/>
+Spawn isolated Linux mini-OS desktops from your terminal driven by AI agents to perform tasks — built for <strong>Windows (WSL2)</strong>, <strong>native Linux</strong>, and <strong>macOS</strong>.<br/>
 Watch 6+ agents drive Chrome and desktop apps live in a minimal dark zinc grid, control them inside your terminal, tile windows Hyprland-style, and share logged-in sessions with zero mouse stealing.
 </p>
 
@@ -45,19 +45,9 @@ Watch 6+ agents drive Chrome and desktop apps live in a minimal dark zinc grid, 
 irm https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.ps1 | iex
 ```
 
-*(Private repo with GitHub CLI authenticated)*:
-```powershell
-gh api repos/AliSharjeell/agent-gui-terminal/contents/install.ps1 -H "Accept: application/vnd.github.raw" | iex
-```
-
 ### Native Linux & macOS (Terminal)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.sh | bash
-```
-
-*(Private repo with GitHub CLI authenticated)*:
-```bash
-gh api repos/AliSharjeell/agent-gui-terminal/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
 ```
 
 Once installed, just type **`agui`** in any terminal for the interactive **Easy Mode Control Center** (↑/↓ arrows + single-key actions — no flags to memorize!).
