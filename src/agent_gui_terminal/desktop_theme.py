@@ -366,9 +366,9 @@ background_color = #141418 94
 border_color = #32323a 100
 
 panel_items = L
-panel_size = 316 54
+panel_size = 278 54
 panel_margin = 0 6
-panel_padding = 12 6 10
+panel_padding = 14 6 10
 panel_background_id = 1
 wm_menu = 0
 panel_dock = 0
