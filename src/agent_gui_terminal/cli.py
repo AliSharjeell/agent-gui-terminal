@@ -620,6 +620,37 @@ def cmd_cua_tool(
     _print_json(data)
 
 
+@app.command("window")
+def cmd_window(
+    name: str = typer.Argument(..., help="Mini-GUI name."),
+    action: str = typer.Argument(
+        "tile",
+        help="Hyprland-style action: tile | fullscreen | unfullscreen | maximize | left | right | focus | close",
+    ),
+    title: Optional[str] = typer.Option(None, "--title", "-t", help="Match window by substring."),
+    window_id: Optional[str] = typer.Option(None, "--id", help="Match window by X11 hex ID."),
+    gap: int = typer.Option(10, "--gap", help="Hyprland tile gap in pixels."),
+    agent: Optional[str] = typer.Option(None, "--agent", "-a"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Hyprland-style window tiling, snapping, focus, and fullscreen toggle."""
+    data = _api(
+        "POST",
+        f"/api/guis/{name}/window",
+        json_body={
+            "action": action,
+            "title": title,
+            "window_id": window_id,
+            "gap": gap,
+            "agent_id": _default_agent(agent),
+        },
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        console.print(f"window[{action}] on {name}: ok={data.get('ok')}")
+
+
 # ---- Live Viewing (Web & In-Terminal) ----
 
 
