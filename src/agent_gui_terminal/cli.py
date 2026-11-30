@@ -51,15 +51,27 @@ def _ensure_daemon() -> None:
 
     sys_name = platform.system().lower()
     if sys_name == "windows":
-        # Start daemon inside WSL2 Ubuntu in background
-        wsl_cmd = (
-            f"nohup ~/.agent-gui-terminal/venv/bin/agui-daemon "
-            f"> ~/.agent-gui-terminal/logs/daemon.log 2>&1 < /dev/null &"
+        # Start daemon inside WSL2 as a detached background process (keeps WSL2 alive cleanly)
+        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0
         )
         subprocess.Popen(
-            ["wsl", "-d", WSL_DISTRO, "--", "bash", "-lc", wsl_cmd],
+            [
+                "wsl",
+                "-d",
+                WSL_DISTRO,
+                "--",
+                "bash",
+                "-lc",
+                'export PATH="$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:$PATH"; '
+                'mkdir -p "$HOME/.agent-gui-terminal/logs"; '
+                'exec "$HOME/.agent-gui-terminal/venv/bin/agui-daemon" '
+                '>> "$HOME/.agent-gui-terminal/logs/daemon.log" 2>&1',
+            ],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
         )
     elif sys_name == "linux":
         log_dir = Path.home() / ".agent-gui-terminal" / "logs"
