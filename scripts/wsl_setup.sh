@@ -8,7 +8,7 @@ echo "[agui] Updating apt package lists..."
 sudo apt-get update -qq
 
 echo "[agui] Installing Xvfb, Openbox, x11vnc, noVNC, xdotool, scrot, AT-SPI, and basic test apps..."
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   xvfb \
   openbox \
   x11vnc \
@@ -38,6 +38,9 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
   jq \
   python3-venv \
   python3-pip
+
+# Prevent gnome-keyring / gcr-prompter from ever popping host WSLg dialogs
+systemctl --user mask gnome-keyring-daemon.service gnome-keyring-daemon.socket 2>/dev/null || true
 
 if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
   echo "[agui] Installing Google Chrome Stable (.deb)..."
