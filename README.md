@@ -102,6 +102,23 @@ Install and use `agent-gui-terminal` (`agui`) to control isolated virtual deskto
 
 ---
 
+## Estimated RAM Usage
+
+Each mini-GUI runs pure X11 without a GPU compositor, keeping desktop overhead tiny so you can run many agents side-by-side on a regular laptop:
+
+| Component / Workload | Estimated RAM (RSS) | Notes |
+| :--- | :--- | :--- |
+| **`agui-daemon` (shared)** | ~35–50 MB | Single FastAPI + SSE orchestrator for all GUIs |
+| **Bare Mini-OS Desktop** (`Xvfb` + `Openbox` + `tint2` bar/dock + `x11vnc` + `noVNC`) | ~45–65 MB / GUI | Wallpaper, macOS bar & Papirus dock, AT-SPI bus |
+| **Mini-OS + Basic Apps** (`terminal`, `files`, `mousepad`, `galculator`) | ~90–140 MB / GUI | Great for non-browser CUA & CLI/file workflows |
+| **Mini-OS + Google Chrome** (1–3 normal tabs) | ~260–420 MB / GUI | Varies with heavy SPAs (Figma, Docs, X, etc.) |
+| **3 Concurrent Mini-GUIs** (2 Chrome + 1 Apps) | ~0.7–1.0 GB total | Runs effortlessly on an 8–16 GB laptop |
+| **6 Concurrent Mini-GUIs** (3 Chrome + 3 Apps, as in demo GIF) | ~1.3–1.8 GB total | Switch web grid to `mode: snap` for near-zero viewer CPU |
+
+> **Tip (Windows WSL2):** WSL2 caches Linux page cache aggressively; you can cap total WSL2 RAM in `%UserProfile%\.wslconfig` (e.g. `memory=4GB` or `6GB`) and stop finished GUIs with `agui stop <name>` to reclaim memory immediately.
+
+---
+
 ## CLI Quick Reference
 
 ```bash
