@@ -1,0 +1,66 @@
+"""Embedded agent docs & skill content so `agui docs` and `agui skill` always work offline."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+SKILL_FALLBACK = """---
+name: agent-gui-terminal
+description: Drive isolated virtual desktop mini-GUIs (Xvfb + Openbox + noVNC + trycua cua-driver + Chrome) with strict exclusive agent leasing, shared logged-in sessions, and human-in-the-loop login handoff.
+---
+
+# agent-gui-terminal — Agent Operating Skill
+
+You are an external agent (Antigravity, Codex, Claude Code, Cursor, etc.) driving lightweight isolated Linux mini-GUIs via `agui` CLI or `agui-mcp`. No LLM runs inside the GUIs; you are the driver.
+
+## Golden Rules (Follow Strictly)
+
+1. **Always identify yourself** with a unique `--agent <your-id>` (e.g. `codex-1`, `agy-research`, `claude-main`) or set `AGUI_AGENT_ID`.
+2. **Inspect first, never hijack another agent's GUI**:
+   - Run `agui ls --json` (or `agui ls --active --json`) first.
+   - If a GUI has `status: "busy"` and a different `lease.agent_id`, **DO NOT** click/type/claim it. No two agents may ever share a GUI.
+   - Spawn your own isolated GUI instead:
+     ```bash
+     agui spawn --agent <your-id> --from-master
+     ```
+3. **Never loop endlessly on Login / 2FA / CAPTCHA**:
+   - If an app or site asks for credentials, 2FA, passkey, or CAPTCHA, immediately call:
+     ```bash
+     agui need-human <gui-name> --agent <your-id> --reason "Please log into GitHub in the browser"
+     ```
+   - Relay the returned `message_for_user` (with the live `novnc_url` and `agui attach <name>` command) to the user and **stop/wait** until the user completes it and clicks **hand back** (or runs `agui resume <name>`).
+4. **Shared logged-in sessions**:
+   - All workers spawned with `--from-master` automatically inherit logged-in Chrome sessions from `master`.
+   - If the human just logged into a new site inside your worker, you can sync those cookies back to `master` with `agui sync-back <gui-name>`.
+5. **Use both visual & structural CUA tools**:
+   - `agui shot <gui-name> -o screen.png` — capture screenshot (`1280x800` default).
+   - `agui state <gui-name>` — inspect open windows, cursor location, and `trycua` `cua-driver` tools.
+   - `agui cua <gui-name> <tool-name> --args '{...}'` — invoke any native `trycua` `cua-driver` MCP tool directly on that GUI's `DISPLAY`.
+   - `agui click`, `agui move`, `agui drag`, `agui scroll`, `agui type`, `agui key`, `agui open` — deterministic CUA actions with smooth lightweight cursor glide.
+   - Browser-use / Playwright agents can also attach directly to the GUI's `cdp_url` (`http://127.0.0.1:<cdp_port>`).
+6. **Basic desktop apps for testing**:
+   - `agui open <gui-name> --app galculator` (calculator)
+   - `agui open <gui-name> --app mousepad` (text editor)
+   - `agui open <gui-name> --app xterm` (terminal)
+   - `agui open <gui-name> --url https://example.com` (Chrome)
+7. **Always clean up when done**:
+   - Release your lease (`agui release <gui-name> --agent <your-id>`) or destroy the GUI (`agui stop <gui-name> --agent <your-id>`).
+"""
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def get_skill_markdown() -> str:
+    skill_path = _repo_root() / "skills" / "agent-gui-terminal" / "SKILL.md"
+    if skill_path.exists():
+        return skill_path.read_text(encoding="utf-8")
+    return SKILL_FALLBACK
+
+
+def get_docs_markdown() -> str:
+    guide_path = _repo_root() / "docs" / "AGENT_GUIDE.md"
+    if guide_path.exists():
+        return guide_path.read_text(encoding="utf-8")
+    return SKILL_FALLBACK
