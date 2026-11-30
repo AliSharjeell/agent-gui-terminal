@@ -289,7 +289,9 @@
         }
       }
     } catch (_) {}
-    connectSSE();
+    if (urlParams.get("sse") !== "0") {
+      connectSSE();
+    }
   }
 
   boot();
