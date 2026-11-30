@@ -85,19 +85,51 @@ class GuiOrchestrator:
         self.events = events or EventBus()
         self.dry_run = dry_run
 
+    def reconcile_sessions(self) -> list[str]:
+        """Prune zombie sessions whose Xvfb died (e.g. after WSL2 restart) and self-heal VNC bridges."""
+        if self.dry_run:
+            return []
+        pruned: list[str] = []
+        for session in self.store.list_sessions():
+            if not display_mgr.is_display_alive(session.pids, session.display_num):
+                self.store.delete(session.name)
+                pruned.append(session.name)
+                self.events.publish("session_stopped", {"name": session.name})
+                continue
+            # Xvfb is alive — make sure x11vnc & noVNC websockify are still listening
+            if display_mgr.ensure_vnc_bridges_alive(
+                session_name=session.name,
+                display=session.display,
+                dbus_address=session.dbus_address,
+                vnc_port=session.vnc_port,
+                novnc_port=session.novnc_port,
+                pids=session.pids,
+            ):
+                self.store.save(session)
+                self.events.publish("session_updated", {"session": session.to_public_dict()})
+        return pruned
+
     def list_sessions(
         self,
         *,
         active_only: bool = False,
         needs_human_only: bool = False,
     ) -> list[GuiSession]:
+        self.reconcile_sessions()
         return self.store.list_sessions(
             active_only=active_only,
             needs_human_only=needs_human_only,
         )
 
     def get(self, name: str) -> GuiSession:
-        return self.store.get(name)
+        session = self.store.get(name)
+        if not self.dry_run and not display_mgr.is_display_alive(session.pids, session.display_num):
+            self.store.delete(name)
+            self.events.publish("session_stopped", {"name": name})
+            raise GuiNotFoundError(
+                f"GUI '{name}' is no longer running (its X11 display exited). Spawn a new one with 'agui spawn'."
+            )
+        return session
 
     def spawn(
         self,
@@ -113,6 +145,7 @@ class GuiOrchestrator:
         is_master: bool = False,
         ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
     ) -> GuiSession:
+        self.reconcile_sessions()
         if is_master:
             session_name = "master"
             if self.store.exists("master"):
