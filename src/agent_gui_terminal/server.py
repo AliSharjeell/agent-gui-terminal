@@ -80,6 +80,7 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         events.bind_loop(asyncio.get_running_loop())
+        orch.reconcile_sessions()
         yield
 
     app = FastAPI(
