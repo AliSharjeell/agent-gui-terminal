@@ -10,4 +10,4 @@ if curl -fsS http://127.0.0.1:${AGUI_PORT:-7800}/api/health >/dev/null 2>&1; the
   exit 0
 fi
 
-exec "$HOME/.agent-gui-terminal/venv/bin/agui-daemon"
+exec "$HOME/.agent-gui-terminal/venv/bin/agui-daemon" >> "$HOME/.agent-gui-terminal/logs/daemon.log" 2>&1
