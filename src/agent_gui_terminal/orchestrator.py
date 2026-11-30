@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Any
 
-from . import cua_bridge, display as display_mgr
+from . import cua_bridge, display as display_mgr, window_mgr
 from .config import (
     DEFAULT_LEASE_TTL_SECONDS,
     display_to_cdp_port,
@@ -504,3 +504,28 @@ class GuiOrchestrator:
             tool_name,
             arguments=arguments,
         )
+
+    def window_action(
+        self,
+        name: str,
+        action: window_mgr.WindowAction,
+        *,
+        window_id: str | None = None,
+        title: str | None = None,
+        gap: int = 10,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"window:{action}")
+        if self.dry_run:
+            return {"ok": True, "name": name, "action": action, "dry_run": True}
+        res = window_mgr.manage_window(
+            session.display,
+            action,
+            width=session.width,
+            height=session.height,
+            window_id=window_id,
+            title_contains=title,
+            gap=gap,
+        )
+        self.events.publish("session_updated", {"session": self.store.get(name).to_public_dict()})
+        return {"name": name, **res}
