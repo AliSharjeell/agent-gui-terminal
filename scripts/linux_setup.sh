@@ -51,6 +51,7 @@ mkdir -p "$HOME/.local/bin"
 ln -sf "$VENV_DIR/bin/agui" "$HOME/.local/bin/agui"
 ln -sf "$VENV_DIR/bin/agui-daemon" "$HOME/.local/bin/agui-daemon"
 ln -sf "$VENV_DIR/bin/agui-mcp" "$HOME/.local/bin/agui-mcp"
+sudo loginctl enable-linger "$USER" 2>/dev/null || true
 
 echo "[agui] Native Linux setup complete! Ensure ~/.local/bin is in your PATH."
 echo "[agui] Run: agui health && agui spawn --agent demo"
