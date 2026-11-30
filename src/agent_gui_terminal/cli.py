@@ -25,11 +25,23 @@ from .docs_content import get_docs_markdown, get_skill_markdown
 
 app = typer.Typer(
     name="agui",
-    help="Multi-GUI virtual desktop orchestrator for computer-use & browser-use agents.",
-    no_args_is_help=True,
+    help="Multi-GUI mini-OS orchestrator for computer-use & browser-use agents. Run bare `agui` for Easy Mode TUI.",
+    invoke_without_command=True,
     add_completion=False,
 )
 console = Console()
+
+
+@app.callback()
+def _root_callback(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand is None:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from .tui_menu import run_easy_tui
+
+            _ensure_daemon()
+            run_easy_tui(DAEMON_URL)
+        else:
+            typer.echo(ctx.get_help())
 
 
 def _default_agent(agent: str | None) -> str | None:
@@ -676,6 +688,15 @@ def cmd_view(
                 return
     webbrowser.open(target_url)
     console.print(f"opened {target_url}")
+
+
+@app.command("tui")
+def cmd_tui() -> None:
+    """Open the interactive Easy Mode terminal control center."""
+    from .tui_menu import run_easy_tui
+
+    _ensure_daemon()
+    run_easy_tui(DAEMON_URL)
 
 
 @app.command("attach")
