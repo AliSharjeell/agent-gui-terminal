@@ -8,7 +8,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update -qq && apt-get install -y -qq \
     xvfb openbox x11vnc novnc websockify xdotool scrot xclip wmctrl \
     dbus-x11 at-spi2-core fonts-dejavu-core fonts-liberation \
-    galculator mousepad xterm x11-apps curl ca-certificates jq \
+    galculator mousepad pcmanfm xfce4-terminal feh tint2 papirus-icon-theme gnome-themes-extra \
+    xterm x11-apps curl ca-certificates jq \
     python3 python3-venv python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
