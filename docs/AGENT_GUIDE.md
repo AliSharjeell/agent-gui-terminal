@@ -1,0 +1,41 @@
+# Agent Operating Guide (`agui docs`)
+
+This guide is embedded directly inside the CLI (`agui docs` / `agui skill`) so any external computer-use or coding agent can orient itself without getting stuck.
+
+## Quick Lifecycle
+
+| Step | Command |
+| :--- | :--- |
+| Check active GUIs | `agui ls --json` or `agui ls --active --json` |
+| Spawn isolated GUI | `agui spawn --agent codex-1 --from-master --json` |
+| Open URL in Chrome | `agui open <name> --url https://example.com --agent codex-1` |
+| Open test desktop app | `agui open <name> --app galculator --agent codex-1` |
+| Capture screenshot | `agui shot <name> -o frame.png` |
+| Inspect windows + `trycua` | `agui state <name>` |
+| Call `trycua` driver tool | `agui cua <name> get_desktop_state --agent codex-1` |
+| Smooth click / type / key | `agui click <name> 640 400 --agent codex-1` / `agui type <name> "hi" --enter --agent codex-1` |
+| Ask user to log in | `agui need-human <name> --agent codex-1 --reason "Please sign into Gmail"` |
+| Sync new login to master | `agui sync-back <name>` |
+| Release or destroy GUI | `agui release <name> --agent codex-1` / `agui stop <name> --agent codex-1` |
+
+## Exclusive Leasing & Error Codes
+
+- **HTTP 409 / Exit Code 2 (`lease_conflict`)**: Another agent holds an active lease on this GUI. Do **not** retry or force-release it. Spawn your own GUI via `agui spawn --agent <your-id> --from-master`.
+- **HTTP 423 / Exit Code 2 (`needs_human`)**: The GUI is paused waiting for the human user to complete login / 2FA / CAPTCHA. Wait until `agui ls --json` shows `status: "busy"` again (after the user clicks **hand back** or runs `agui resume <name>`).
+
+## Connecting via MCP (`agui-mcp`)
+
+Register `agui-mcp` (or `agui mcp`) as a `stdio` MCP server in Antigravity, Codex, Claude Code, or Cursor:
+
+```json
+{
+  "mcpServers": {
+    "agent-gui-terminal": {
+      "command": "agui",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Available MCP tools: `gui_get_skill`, `gui_list`, `gui_spawn`, `gui_claim`, `gui_release`, `gui_stop`, `gui_screenshot`, `gui_state`, `gui_click`, `gui_move`, `gui_type`, `gui_key`, `gui_scroll`, `gui_open`, `gui_need_human`, `gui_cua_tool`.
