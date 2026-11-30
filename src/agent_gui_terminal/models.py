@@ -65,9 +65,14 @@ class GuiSession(BaseModel):
             f"?autoconnect=1&resize=scale&reconnect=1&show_dot=true"
         )
 
+    @property
+    def cdp_url(self) -> str:
+        return f"http://127.0.0.1:{self.cdp_port}"
+
     def to_public_dict(self) -> dict[str, Any]:
         data = self.model_dump()
         data["novnc_url"] = self.novnc_url
+        data["cdp_url"] = self.cdp_url
         return data
 
 
