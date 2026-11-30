@@ -91,11 +91,14 @@ def _x11_env(display: str, dbus_address: str | None = None) -> dict[str, str]:
     """Build an isolated X11 environment so GTK/Qt/Electron apps stay inside Xvfb (never WSLg Wayland)."""
     env = os.environ.copy()
     env.pop("WAYLAND_DISPLAY", None)
+    env.pop("GNOME_KEYRING_CONTROL", None)
+    env.pop("SSH_AUTH_SOCK", None)
     env["DISPLAY"] = display
     env["GDK_BACKEND"] = "x11"
     env["QT_QPA_PLATFORM"] = "xcb"
     env["XDG_SESSION_TYPE"] = "x11"
     env["GTK_THEME"] = "Adwaita:dark"
+    env["GIO_USE_VFS"] = "local"
     env["PATH"] = f"{Path.home() / '.local' / 'bin'}:{env.get('PATH', '')}"
     if dbus_address:
         env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
