@@ -37,9 +37,9 @@ if (-not (Test-Path $VenvDir)) {
     python -m venv $VenvDir
 }
 
-$PipExe = Join-Path $VenvDir "Scripts\pip.exe"
-& $PipExe install -q --upgrade pip
-& $PipExe install -q -e $InstallDir
+$PyExe = Join-Path $VenvDir "Scripts\python.exe"
+& $PyExe -m pip install -q --upgrade pip
+& $PyExe -m pip install -q -e $InstallDir
 
 # Add venv Scripts to user PATH so `agui` and `agui-mcp` work globally in Windows Terminal
 $ScriptsDir = Join-Path $VenvDir "Scripts"
