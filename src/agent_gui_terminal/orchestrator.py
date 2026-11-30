@@ -152,6 +152,8 @@ class GuiOrchestrator:
                 height=height,
                 vnc_port=vnc_port,
                 novnc_port=novnc_port,
+                profile_dir=str(profile_dir),
+                cdp_port=cdp_port,
             )
             if app:
                 app_pid, app_label = display_mgr.launch_app(
