@@ -87,7 +87,7 @@ def move_mouse(
             nx = int(round(cur_x + (x - cur_x) * eased))
             ny = int(round(cur_y + (y - cur_y) * eased))
             subprocess.run(
-                ["xdotool", "mousemove", "--sync", str(nx), str(ny)],
+                ["xdotool", "mousemove", str(nx), str(ny)],
                 env=env,
                 check=False,
                 timeout=2,
@@ -96,7 +96,7 @@ def move_mouse(
                 time.sleep(0.011)
     else:
         subprocess.run(
-            ["xdotool", "mousemove", "--sync", str(x), str(y)],
+            ["xdotool", "mousemove", str(x), str(y)],
             env=env,
             check=False,
             timeout=2,
