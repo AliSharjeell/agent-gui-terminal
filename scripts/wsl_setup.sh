@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # Setup script for WSL2 Ubuntu: installs lightweight X11 mini-GUI stack,
 # basic desktop test apps, Google Chrome, trycua cua-driver, and the
 # agent-gui-terminal Python daemon environment.
