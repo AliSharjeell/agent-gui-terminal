@@ -30,6 +30,7 @@ from .models import (
     ScrollRequest,
     SpawnRequest,
     TypeRequest,
+    WindowActionRequest,
 )
 from .orchestrator import EventBus, GuiOrchestrator
 from .store import GuiNotFoundError, HumanInterventionRequiredError, LeaseConflictError
@@ -318,6 +319,20 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     def api_cua_tool(name: str, req: CuaToolCallRequest) -> dict[str, Any]:
         try:
             return orch.cua_tool(name, req.tool, req.arguments, agent_id=req.agent_id)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/window")
+    def api_window(name: str, req: WindowActionRequest) -> dict[str, Any]:
+        try:
+            return orch.window_action(
+                name,
+                req.action,
+                window_id=req.window_id,
+                title=req.title,
+                gap=req.gap,
+                agent_id=req.agent_id,
+            )
         except Exception as exc:
             raise _map_error(exc)
 
