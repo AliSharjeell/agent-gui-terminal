@@ -82,6 +82,37 @@ def _kill_pid(pid: int) -> None:
             time.sleep(0.05)
 
 
+def _ensure_openbox_config() -> Path:
+    """Write a minimal CUA-friendly Openbox rc.xml (auto-maximize browser, no popups)."""
+    rc_dir = Path.home() / ".agent-gui-terminal" / "openbox"
+    rc_dir.mkdir(parents=True, exist_ok=True)
+    rc_file = rc_dir / "rc.xml"
+    if not rc_file.exists():
+        rc_file.write_text(
+            """<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <resistance><strength>0</strength><screen_edge_strength>0</screen_edge_strength></resistance>
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
+  <placement><policy>Smart</policy><center>yes</center></placement>
+  <theme><name>Clearlooks</name><titleLayout>NLIMC</titleLayout><keepBorder>yes</keepBorder></theme>
+  <desktops><number>1</number><firstdesk>1</firstdesk></desktops>
+  <applications>
+    <application class="Google-chrome">
+      <maximized>yes</maximized>
+      <decor>no</decor>
+    </application>
+    <application class="Chromium*">
+      <maximized>yes</maximized>
+      <decor>no</decor>
+    </application>
+  </applications>
+</openbox_config>
+""",
+            encoding="utf-8",
+        )
+    return rc_file
+
+
 def start_virtual_desktop(
     *,
     session_name: str,
@@ -169,9 +200,15 @@ def start_virtual_desktop(
             check=False,
         )
 
-    # 4. Start Openbox window manager (~15 MB RAM)
+    # 4. Start Openbox window manager (~15 MB RAM, CUA-tuned auto-maximize config)
     if shutil.which("openbox"):
-        pids["openbox"] = _spawn_bg(["openbox"], base_env, session_name, "openbox")
+        rc_path = _ensure_openbox_config()
+        pids["openbox"] = _spawn_bg(
+            ["openbox", "--config-file", str(rc_path)],
+            base_env,
+            session_name,
+            "openbox",
+        )
         time.sleep(0.2)
 
     # 5. Start x11vnc (localhost-only, lightweight, real cursor visible)
@@ -235,12 +272,16 @@ def launch_browser(
         "--password-store=basic",
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-notifications",
+        "--disable-infobars",
+        "--disable-popup-blocking",
         "--disable-dev-shm-usage",
         "--disable-gpu",
         "--disable-software-rasterizer",
         "--no-sandbox",
         "--force-renderer-accessibility",
         f"--remote-debugging-port={cdp_port}",
+        "--remote-debugging-address=127.0.0.1",
         f"--window-size={width},{height}",
         "--window-position=0,0",
         "--start-maximized",
