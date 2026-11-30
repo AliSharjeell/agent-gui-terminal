@@ -65,9 +65,32 @@ def _pid_alive(pid: int) -> bool:
         return False
     try:
         os.kill(pid, 0)
-        return True
     except OSError:
         return False
+    # Exclude Linux zombie processes (state 'Z')
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.exists():
+        try:
+            parts = stat_file.read_text(encoding="utf-8", errors="ignore").rsplit(")", 1)[-1].split()
+            if parts and parts[0] == "Z":
+                return False
+        except OSError:
+            pass
+    return True
+
+
+def _x11_socket_ready(display_num: int) -> bool:
+    """Check both filesystem X11 socket and Linux abstract socket (used on WSLg ro /tmp/.X11-unix)."""
+    if Path(f"/tmp/.X11-unix/X{display_num}").exists():
+        return True
+    proc_unix = Path("/proc/net/unix")
+    if proc_unix.exists():
+        try:
+            needle = f"@/tmp/.X11-unix/X{display_num}"
+            return needle in proc_unix.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            pass
+    return False
 
 
 def _port_open(host: str, port: int, timeout: float = 0.25) -> bool:
@@ -88,11 +111,19 @@ def _wait_for_port(host: str, port: int, timeout: float = 4.0) -> bool:
 
 
 def is_display_alive(pids: dict[str, int], display_num: int) -> bool:
-    """Return True only if Xvfb PID and its X11 Unix socket are actually alive."""
+    """Return True only if Xvfb PID is alive (not zombie) and owns this virtual display."""
     xvfb_pid = pids.get("xvfb", 0)
     if not _pid_alive(xvfb_pid):
         return False
-    return Path(f"/tmp/.X11-unix/X{display_num}").exists()
+    cmdline_file = Path(f"/proc/{xvfb_pid}/cmdline")
+    if cmdline_file.exists():
+        try:
+            cmd = cmdline_file.read_bytes().decode("utf-8", errors="ignore")
+            if "Xvfb" not in cmd:
+                return False
+        except OSError:
+            return False
+    return _x11_socket_ready(display_num)
 
 
 def ensure_vnc_bridges_alive(
@@ -225,11 +256,10 @@ def start_virtual_desktop(
     ]
     pids["xvfb"] = _spawn_bg(xvfb_cmd, base_env, session_name, "xvfb")
 
-    # Wait for X11 socket to come up
-    x_socket = Path(f"/tmp/.X11-unix/X{display_num}")
+    # Wait for X11 socket (filesystem OR abstract socket on WSLg) to come up
     deadline = time.time() + 6.0
     while time.time() < deadline:
-        if x_socket.exists():
+        if _x11_socket_ready(display_num):
             break
         if not _pid_alive(pids["xvfb"]):
             raise RuntimeError(f"Xvfb failed to start on {display}")
