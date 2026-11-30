@@ -63,28 +63,27 @@ def _ensure_daemon() -> None:
 
     sys_name = platform.system().lower()
     if sys_name == "windows":
-        # Prefer systemd user unit inside WSL2 so daemon + mini-GUIs survive ephemeral shells
-        wsl_launch = (
-            'export PATH="$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:$PATH"; '
-            'mkdir -p "$HOME/.agent-gui-terminal/logs"; '
-            'if command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then '
-            '  sudo -n loginctl enable-linger "$USER" >/dev/null 2>&1 || true; '
-            '  systemctl --user stop agui-daemon.service >/dev/null 2>&1 || true; '
-            '  systemctl --user reset-failed agui-daemon.service >/dev/null 2>&1 || true; '
-            '  systemd-run --user --unit=agui-daemon --collect '
-            '    --property=KillMode=process '
-            '    --setenv=PATH="$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:/usr/local/bin:/usr/bin:/bin" '
-            '    /bin/bash -lc \'exec "$HOME/.agent-gui-terminal/venv/bin/agui-daemon" >> "$HOME/.agent-gui-terminal/logs/daemon.log" 2>&1\'; '
-            'else '
-            '  nohup setsid "$HOME/.agent-gui-terminal/venv/bin/agui-daemon" '
-            '    >> "$HOME/.agent-gui-terminal/logs/daemon.log" 2>&1 < /dev/null & '
-            'fi'
+        # Spawn a hidden independent Windows `wsl.exe` process via WMI Win32_Process.Create
+        # (ShowWindow=0) so it lives outside ephemeral terminal/agent Job Objects AND holds
+        # the WSL2 distro open past Microsoft's 15-second idle shutdown timer.
+        wsl_inner = (
+            "export PATH=$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:$PATH; "
+            "mkdir -p $HOME/.agent-gui-terminal/logs; "
+            "exec $HOME/.agent-gui-terminal/venv/bin/agui-daemon >> $HOME/.agent-gui-terminal/logs/daemon.log 2>&1"
+        )
+        ps_script = (
+            "$si = New-CimInstance -ClassName Win32_ProcessStartup "
+            "-Property @{ ShowWindow = [uint16]0 } -ClientOnly; "
+            f"$cmd = 'wsl.exe -d {WSL_DISTRO} -- bash -lc \"{wsl_inner}\"'; "
+            "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+            "-Arguments @{ CommandLine = $cmd; ProcessStartupInformation = $si }; "
+            "exit $r.ReturnValue"
         )
         creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
             subprocess, "CREATE_NO_WINDOW", 0
         )
-        subprocess.run(
-            ["wsl", "-d", WSL_DISTRO, "--", "bash", "-lc", wsl_launch],
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -92,6 +91,15 @@ def _ensure_daemon() -> None:
             check=False,
             timeout=10,
         )
+        if res.returncode != 0:
+            # Fallback if WMI/CIM is disabled
+            subprocess.Popen(
+                ["wsl.exe", "-d", WSL_DISTRO, "--", "bash", "-lc", wsl_inner],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
     elif sys_name == "linux":
         log_dir = Path.home() / ".agent-gui-terminal" / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
