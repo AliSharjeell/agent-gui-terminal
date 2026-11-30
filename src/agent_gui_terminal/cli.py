@@ -68,6 +68,7 @@ def _ensure_daemon() -> None:
             'export PATH="$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:$PATH"; '
             'mkdir -p "$HOME/.agent-gui-terminal/logs"; '
             'if command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then '
+            '  sudo -n loginctl enable-linger "$USER" >/dev/null 2>&1 || true; '
             '  systemctl --user stop agui-daemon.service >/dev/null 2>&1 || true; '
             '  systemctl --user reset-failed agui-daemon.service >/dev/null 2>&1 || true; '
             '  systemd-run --user --unit=agui-daemon --collect '
