@@ -1,0 +1,302 @@
+"""X11 virtual desktop process lifecycle manager (Xvfb + dbus + Openbox + x11vnc + noVNC + apps)."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+from .config import DEFAULT_DEPTH, get_logs_dir
+
+# Built-in lightweight Linux desktop test apps agents can launch
+BUILTIN_APPS: dict[str, list[str]] = {
+    "galculator": ["galculator"],
+    "calculator": ["galculator"],
+    "mousepad": ["mousepad"],
+    "editor": ["mousepad"],
+    "notepad": ["mousepad"],
+    "xterm": ["xterm", "-bg", "#09090b", "-fg", "#e4e4e7", "-fa", "DejaVu Sans Mono", "-fs", "11"],
+    "terminal": ["xterm", "-bg", "#09090b", "-fg", "#e4e4e7", "-fa", "DejaVu Sans Mono", "-fs", "11"],
+    "xcalc": ["xcalc"],
+    "xclock": ["xclock", "-digital", "-update", "1", "-bg", "#09090b", "-fg", "#e4e4e7"],
+    "xeyes": ["xeyes"],
+}
+
+
+def find_browser_binary() -> str | None:
+    for candidate in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return None
+
+
+def _open_log(session_name: str, proc_name: str):
+    log_path = get_logs_dir() / f"{session_name}_{proc_name}.log"
+    return open(log_path, "ab")
+
+
+def _spawn_bg(cmd: list[str], env: dict[str, str], session_name: str, proc_name: str) -> int:
+    log_fh = _open_log(session_name, proc_name)
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    log_fh.close()
+    return proc.pid
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _kill_pid(pid: int) -> None:
+    if pid <= 0:
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(os.getpgid(pid), sig)
+        except OSError:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                return
+        deadline = time.time() + 1.0
+        while time.time() < deadline:
+            if not _pid_alive(pid):
+                return
+            time.sleep(0.05)
+
+
+def start_virtual_desktop(
+    *,
+    session_name: str,
+    display_num: int,
+    width: int,
+    height: int,
+    vnc_port: int,
+    novnc_port: int,
+) -> tuple[dict[str, int], str | None]:
+    """Start Xvfb, per-display D-Bus session (for AT-SPI / trycua), Openbox, x11vnc, and noVNC."""
+    display = f":{display_num}"
+    pids: dict[str, int] = {}
+
+    # Remove stale X lock if leftover from a crash
+    lock_path = Path(f"/tmp/.X{display_num}-lock")
+    if lock_path.exists():
+        try:
+            lock_path.unlink()
+        except OSError:
+            pass
+
+    base_env = os.environ.copy()
+    base_env["DISPLAY"] = display
+    base_env["PATH"] = f"{Path.home() / '.local' / 'bin'}:{base_env.get('PATH', '')}"
+
+    # 1. Start Xvfb
+    xvfb_cmd = [
+        "Xvfb",
+        display,
+        "-screen",
+        "0",
+        f"{width}x{height}x{DEFAULT_DEPTH}",
+        "-ac",
+        "+extension",
+        "GLX",
+        "+render",
+        "-noreset",
+    ]
+    pids["xvfb"] = _spawn_bg(xvfb_cmd, base_env, session_name, "xvfb")
+
+    # Wait for X11 socket to come up
+    x_socket = Path(f"/tmp/.X11-unix/X{display_num}")
+    deadline = time.time() + 6.0
+    while time.time() < deadline:
+        if x_socket.exists():
+            break
+        if not _pid_alive(pids["xvfb"]):
+            raise RuntimeError(f"Xvfb failed to start on {display}")
+        time.sleep(0.05)
+
+    # 2. Start isolated per-display D-Bus session so AT-SPI / trycua cua-driver works per GUI
+    dbus_address: str | None = None
+    if shutil.which("dbus-daemon"):
+        try:
+            out = subprocess.check_output(
+                ["dbus-daemon", "--session", "--fork", "--print-address=1", "--print-pid=1"],
+                text=True,
+                timeout=3,
+            ).strip().splitlines()
+            if len(out) >= 2:
+                dbus_address = out[0].strip()
+                pids["dbus"] = int(out[1].strip())
+                base_env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
+                base_env["GTK_MODULES"] = "gail:atk-bridge"
+                base_env["NO_AT_BRIDGE"] = "0"
+                # Kick off AT-SPI accessibility bus if installed
+                atspi_launcher = Path("/usr/libexec/at-spi-bus-launcher")
+                if atspi_launcher.exists():
+                    pids["atspi"] = _spawn_bg(
+                        [str(atspi_launcher), "--launch-immediately"],
+                        base_env,
+                        session_name,
+                        "atspi",
+                    )
+        except Exception:
+            pass
+
+    # 3. Set minimal dark zinc desktop backdrop (#09090b)
+    if shutil.which("xsetroot"):
+        subprocess.run(
+            ["xsetroot", "-solid", "#09090b"],
+            env=base_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+    # 4. Start Openbox window manager (~15 MB RAM)
+    if shutil.which("openbox"):
+        pids["openbox"] = _spawn_bg(["openbox"], base_env, session_name, "openbox")
+        time.sleep(0.2)
+
+    # 5. Start x11vnc (localhost-only, lightweight, real cursor visible)
+    if shutil.which("x11vnc"):
+        vnc_cmd = [
+            "x11vnc",
+            "-display",
+            display,
+            "-rfbport",
+            str(vnc_port),
+            "-localhost",
+            "-forever",
+            "-shared",
+            "-nopw",
+            "-noxdamage",
+            "-xkb",
+            "-cursor",
+            "arrow",
+            "-quiet",
+        ]
+        pids["x11vnc"] = _spawn_bg(vnc_cmd, base_env, session_name, "x11vnc")
+        time.sleep(0.25)
+
+    # 6. Start websockify + noVNC for browser live view
+    if shutil.which("websockify") and Path("/usr/share/novnc").exists():
+        novnc_cmd = [
+            "websockify",
+            "--web=/usr/share/novnc",
+            f"127.0.0.1:{novnc_port}",
+            f"127.0.0.1:{vnc_port}",
+        ]
+        pids["novnc"] = _spawn_bg(novnc_cmd, base_env, session_name, "novnc")
+
+    return pids, dbus_address
+
+
+def launch_browser(
+    *,
+    session_name: str,
+    display: str,
+    dbus_address: str | None,
+    profile_dir: str,
+    cdp_port: int,
+    width: int,
+    height: int,
+    url: str | None = None,
+) -> int:
+    """Launch Chrome/Chromium inside the virtual display with --password-store=basic for shared auth."""
+    browser_bin = find_browser_binary()
+    if not browser_bin:
+        raise RuntimeError("No Chromium/Chrome binary found. Run 'agui setup' first.")
+
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    if dbus_address:
+        env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
+
+    cmd = [
+        browser_bin,
+        f"--user-data-dir={profile_dir}",
+        "--password-store=basic",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-software-rasterizer",
+        "--no-sandbox",
+        "--force-renderer-accessibility",
+        f"--remote-debugging-port={cdp_port}",
+        f"--window-size={width},{height}",
+        "--window-position=0,0",
+        "--start-maximized",
+        url or "about:blank",
+    ]
+    return _spawn_bg(cmd, env, session_name, "browser")
+
+
+def launch_app(
+    *,
+    session_name: str,
+    display: str,
+    dbus_address: str | None,
+    app: str | None = None,
+    command: str | None = None,
+) -> tuple[int, str]:
+    """Launch a built-in Linux GUI app (galculator, mousepad, xterm, xcalc, etc.) or custom command."""
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    if dbus_address:
+        env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
+
+    if app:
+        key = app.strip().lower()
+        if key in BUILTIN_APPS:
+            cmd = BUILTIN_APPS[key]
+            label = key
+        else:
+            cmd = shlex.split(app)
+            label = cmd[0]
+    elif command:
+        cmd = shlex.split(command)
+        label = cmd[0]
+    else:
+        raise ValueError("Provide either app or command")
+
+    if not shutil.which(cmd[0]):
+        raise RuntimeError(f"Application '{cmd[0]}' is not installed in WSL2. Run 'agui setup'.")
+
+    pid = _spawn_bg(cmd, env, session_name, f"app_{label}")
+    return pid, label
+
+
+def stop_virtual_desktop(pids: dict[str, int], display_num: int) -> None:
+    """Terminate all processes belonging to a mini-GUI session."""
+    for key in ("browser", "app", "novnc", "x11vnc", "openbox", "atspi", "dbus", "xvfb"):
+        pid = pids.get(key)
+        if pid:
+            _kill_pid(pid)
+    for key, pid in pids.items():
+        if key not in ("browser", "app", "novnc", "x11vnc", "openbox", "atspi", "dbus", "xvfb"):
+            _kill_pid(pid)
+
+    lock_path = Path(f"/tmp/.X{display_num}-lock")
+    if lock_path.exists():
+        try:
+            lock_path.unlink()
+        except OSError:
+            pass
