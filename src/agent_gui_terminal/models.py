@@ -1,0 +1,158 @@
+"""Data models for mini-GUI sessions, exclusive leases, human handoff, and CUA actions."""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+GuiStatus = Literal["free", "busy", "needs_human", "stopped"]
+
+
+class LeaseInfo(BaseModel):
+    agent_id: str
+    lease_id: str
+    claimed_at: float = Field(default_factory=time.time)
+    expires_at: float
+    last_action: str | None = None
+    last_activity_at: float = Field(default_factory=time.time)
+
+    def is_expired(self, now: float | None = None) -> bool:
+        return (now or time.time()) >= self.expires_at
+
+
+class HumanRequest(BaseModel):
+    reason: str
+    requested_by: str
+    requested_at: float = Field(default_factory=time.time)
+    app_or_url: str | None = None
+    resolved: bool = False
+    resolved_at: float | None = None
+
+
+class CursorState(BaseModel):
+    x: int = 0
+    y: int = 0
+    last_event: str = "init"  # move | click | right_click | double_click | drag | scroll | type
+    click_seq: int = 0
+    updated_at: float = Field(default_factory=time.time)
+
+
+class GuiSession(BaseModel):
+    name: str
+    display: str
+    display_num: int
+    width: int = 1280
+    height: int = 800
+    vnc_port: int
+    novnc_port: int
+    cdp_port: int
+    is_master: bool = False
+    profile_dir: str
+    dbus_address: str | None = None
+    pids: dict[str, int] = Field(default_factory=dict)
+    status: GuiStatus = "free"
+    lease: LeaseInfo | None = None
+    human_request: HumanRequest | None = None
+    cursor: CursorState = Field(default_factory=CursorState)
+    active_app: str | None = None
+    created_at: float = Field(default_factory=time.time)
+
+    @property
+    def novnc_url(self) -> str:
+        return (
+            f"http://127.0.0.1:{self.novnc_port}/vnc.html"
+            f"?autoconnect=1&resize=scale&reconnect=1&show_dot=true"
+        )
+
+    def to_public_dict(self) -> dict[str, Any]:
+        data = self.model_dump()
+        data["novnc_url"] = self.novnc_url
+        return data
+
+
+# ---- API Request Schemas ----
+
+
+class SpawnRequest(BaseModel):
+    name: str | None = None
+    agent_id: str | None = None
+    width: int = 1280
+    height: int = 800
+    from_master: bool = True
+    launch_browser: bool = True
+    url: str | None = None
+    app: str | None = None
+    is_master: bool = False
+    ttl_seconds: int = 1800
+
+
+class ClaimRequest(BaseModel):
+    agent_id: str
+    ttl_seconds: int = 1800
+
+
+class ReleaseRequest(BaseModel):
+    agent_id: str | None = None
+    force: bool = False
+
+
+class MoveRequest(BaseModel):
+    x: int
+    y: int
+    agent_id: str | None = None
+    smooth: bool = True
+
+
+class ClickRequest(BaseModel):
+    x: int
+    y: int
+    button: Literal["left", "middle", "right"] = "left"
+    clicks: int = 1
+    agent_id: str | None = None
+    smooth: bool = True
+
+
+class DragRequest(BaseModel):
+    from_x: int
+    from_y: int
+    to_x: int
+    to_y: int
+    button: Literal["left", "middle", "right"] = "left"
+    agent_id: str | None = None
+
+
+class ScrollRequest(BaseModel):
+    x: int | None = None
+    y: int | None = None
+    delta_y: int = -3  # negative = scroll down, positive = scroll up
+    agent_id: str | None = None
+
+
+class TypeRequest(BaseModel):
+    text: str
+    delay_ms: int = 12
+    enter: bool = False
+    agent_id: str | None = None
+
+
+class KeyRequest(BaseModel):
+    keys: str  # e.g. "Return", "ctrl+l", "Alt+F4"
+    agent_id: str | None = None
+
+
+class OpenAppRequest(BaseModel):
+    url: str | None = None
+    app: str | None = None  # browser | galculator | mousepad | xterm | xcalc | xclock | custom command
+    command: str | None = None
+    agent_id: str | None = None
+
+
+class NeedHumanRequest(BaseModel):
+    reason: str
+    agent_id: str | None = None
+    app_or_url: str | None = None
+
+
+class ResumeHumanRequest(BaseModel):
+    note: str | None = None
