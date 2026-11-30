@@ -64,21 +64,21 @@ def _ensure_daemon() -> None:
     sys_name = platform.system().lower()
     if sys_name == "windows":
         # Spawn a hidden independent Windows `wsl.exe` process via WMI Win32_Process.Create
-        # (ShowWindow=0) using -EncodedCommand so zero shell-escaping bugs can occur and the
-        # WSL2 distro stays alive past Microsoft's 15-second idle shutdown timer.
+        # (ShowWindow=0) pointing directly at scripts/start_daemon.sh so zero shell-escaping
+        # bugs occur and WSL2 stays alive past Microsoft's 15-second idle shutdown timer.
         import base64
 
-        wsl_inner = (
-            "export PATH=$HOME/.local/bin:$HOME/.agent-gui-terminal/venv/bin:$PATH; "
-            "mkdir -p $HOME/.agent-gui-terminal/logs; "
-            "exec $HOME/.agent-gui-terminal/venv/bin/agui-daemon >> $HOME/.agent-gui-terminal/logs/daemon.log 2>&1"
-        )
+        repo_root = Path(__file__).resolve().parents[2]
+        drive = repo_root.drive.rstrip(":").lower()
+        rest = repo_root.as_posix().split(":", 1)[-1]
+        wsl_script = f"/mnt/{drive}{rest}/scripts/start_daemon.sh"
+        cmdline = f"wsl.exe -d {WSL_DISTRO} -- bash {wsl_script}"
+
         ps_script = (
             "$si = New-CimInstance -ClassName Win32_ProcessStartup "
             "-Property @{ ShowWindow = [uint16]0 } -ClientOnly\n"
-            f"$cmd = 'wsl.exe -d {WSL_DISTRO} -- bash -lc \"{wsl_inner}\"'\n"
-            "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
-            "-Arguments @{ CommandLine = $cmd; ProcessStartupInformation = $si }\n"
+            f"$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+            f"-Arguments @{{ CommandLine = '{cmdline}'; ProcessStartupInformation = $si }}\n"
             "exit $r.ReturnValue\n"
         )
         encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
@@ -95,9 +95,8 @@ def _ensure_daemon() -> None:
             timeout=10,
         )
         if res.returncode != 0:
-            # Fallback if WMI/CIM is disabled
             subprocess.Popen(
-                ["wsl.exe", "-d", WSL_DISTRO, "--", "bash", "-lc", wsl_inner],
+                ["wsl.exe", "-d", WSL_DISTRO, "--", "bash", wsl_script],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
