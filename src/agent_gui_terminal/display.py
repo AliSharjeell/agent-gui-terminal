@@ -10,6 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import desktop_theme
 from .config import DEFAULT_DEPTH, get_logs_dir
 
 # Built-in lightweight Linux desktop test apps agents can launch
@@ -19,8 +20,12 @@ BUILTIN_APPS: dict[str, list[str]] = {
     "mousepad": ["mousepad"],
     "editor": ["mousepad"],
     "notepad": ["mousepad"],
+    "notes": ["mousepad"],
+    "files": ["pcmanfm"],
+    "pcmanfm": ["pcmanfm"],
+    "terminal": ["xfce4-terminal", "--hide-menubar"],
+    "xfce4-terminal": ["xfce4-terminal", "--hide-menubar"],
     "xterm": ["xterm", "-bg", "#09090b", "-fg", "#e4e4e7", "-fa", "DejaVu Sans Mono", "-fs", "11"],
-    "terminal": ["xterm", "-bg", "#09090b", "-fg", "#e4e4e7", "-fa", "DejaVu Sans Mono", "-fs", "11"],
     "xcalc": ["xcalc"],
     "xclock": ["xclock", "-digital", "-update", "1", "-bg", "#09090b", "-fg", "#e4e4e7"],
     "xeyes": ["xeyes"],
@@ -82,37 +87,6 @@ def _kill_pid(pid: int) -> None:
             time.sleep(0.05)
 
 
-def _ensure_openbox_config() -> Path:
-    """Write a minimal CUA-friendly Openbox rc.xml (auto-maximize browser, no popups)."""
-    rc_dir = Path.home() / ".agent-gui-terminal" / "openbox"
-    rc_dir.mkdir(parents=True, exist_ok=True)
-    rc_file = rc_dir / "rc.xml"
-    if not rc_file.exists():
-        rc_file.write_text(
-            """<?xml version="1.0" encoding="UTF-8"?>
-<openbox_config xmlns="http://openbox.org/3.4/rc">
-  <resistance><strength>0</strength><screen_edge_strength>0</screen_edge_strength></resistance>
-  <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
-  <placement><policy>Smart</policy><center>yes</center></placement>
-  <theme><name>Clearlooks</name><titleLayout>NLIMC</titleLayout><keepBorder>yes</keepBorder></theme>
-  <desktops><number>1</number><firstdesk>1</firstdesk></desktops>
-  <applications>
-    <application class="Google-chrome">
-      <maximized>yes</maximized>
-      <decor>no</decor>
-    </application>
-    <application class="Chromium*">
-      <maximized>yes</maximized>
-      <decor>no</decor>
-    </application>
-  </applications>
-</openbox_config>
-""",
-            encoding="utf-8",
-        )
-    return rc_file
-
-
 def _x11_env(display: str, dbus_address: str | None = None) -> dict[str, str]:
     """Build an isolated X11 environment so GTK/Qt/Electron apps stay inside Xvfb (never WSLg Wayland)."""
     env = os.environ.copy()
@@ -121,6 +95,7 @@ def _x11_env(display: str, dbus_address: str | None = None) -> dict[str, str]:
     env["GDK_BACKEND"] = "x11"
     env["QT_QPA_PLATFORM"] = "xcb"
     env["XDG_SESSION_TYPE"] = "x11"
+    env["GTK_THEME"] = "Adwaita:dark"
     env["PATH"] = f"{Path.home() / '.local' / 'bin'}:{env.get('PATH', '')}"
     if dbus_address:
         env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
@@ -137,8 +112,10 @@ def start_virtual_desktop(
     height: int,
     vnc_port: int,
     novnc_port: int,
+    profile_dir: str = "",
+    cdp_port: int = 9220,
 ) -> tuple[dict[str, int], str | None]:
-    """Start Xvfb, per-display D-Bus session (for AT-SPI / trycua), Openbox, x11vnc, and noVNC."""
+    """Start Xvfb, per-display D-Bus/AT-SPI, mountain wallpaper, AguiDark Openbox, macOS bar & dock, x11vnc, and noVNC."""
     display = f":{display_num}"
     pids: dict[str, int] = {}
 
@@ -204,8 +181,18 @@ def start_virtual_desktop(
         except Exception:
             pass
 
-    # 3. Set minimal dark zinc desktop backdrop (#09090b)
-    if shutil.which("xsetroot"):
+    # 3. Apply dark GTK config + mountain landscape wallpaper (falls back to dark zinc solid)
+    desktop_theme.ensure_gtk_dark_theme()
+    wallpaper = desktop_theme.get_wallpaper_path()
+    if shutil.which("feh") and wallpaper.exists():
+        subprocess.run(
+            ["feh", "--no-fehbg", "--bg-fill", str(wallpaper)],
+            env=base_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    elif shutil.which("xsetroot"):
         subprocess.run(
             ["xsetroot", "-solid", "#09090b"],
             env=base_env,
@@ -214,15 +201,29 @@ def start_virtual_desktop(
             check=False,
         )
 
-    # 4. Start Openbox window manager (~15 MB RAM, CUA-tuned auto-maximize config)
+    # 4. Start Openbox window manager (~15 MB RAM, AguiDark macOS-inspired theme + dock margins)
     if shutil.which("openbox"):
-        rc_path = _ensure_openbox_config()
+        rc_path = desktop_theme.ensure_openbox_rc()
         pids["openbox"] = _spawn_bg(
             ["openbox", "--config-file", str(rc_path)],
             base_env,
             session_name,
             "openbox",
         )
+        time.sleep(0.2)
+
+    # 4b. Start macOS-style top menu bar and floating centered bottom app dock (tint2)
+    if shutil.which("tint2"):
+        topbar_rc, dock_rc = desktop_theme.write_session_dock_and_bar(
+            session_name=session_name,
+            display=display,
+            profile_dir=profile_dir or str(Path.home() / ".agent-gui-terminal" / "profiles" / session_name),
+            cdp_port=cdp_port,
+            width=width,
+            height=height,
+        )
+        pids["topbar"] = _spawn_bg(["tint2", "-c", str(topbar_rc)], base_env, session_name, "topbar")
+        pids["dock"] = _spawn_bg(["tint2", "-c", str(dock_rc)], base_env, session_name, "dock")
         time.sleep(0.2)
 
     # 5. Start x11vnc (localhost-only, lightweight, real cursor visible)
@@ -336,12 +337,13 @@ def launch_app(
 
 def stop_virtual_desktop(pids: dict[str, int], display_num: int) -> None:
     """Terminate all processes belonging to a mini-GUI session."""
-    for key in ("browser", "app", "novnc", "x11vnc", "openbox", "atspi", "dbus", "xvfb"):
+    order = ("browser", "app", "dock", "topbar", "novnc", "x11vnc", "openbox", "atspi", "dbus", "xvfb")
+    for key in order:
         pid = pids.get(key)
         if pid:
             _kill_pid(pid)
     for key, pid in pids.items():
-        if key not in ("browser", "app", "novnc", "x11vnc", "openbox", "atspi", "dbus", "xvfb"):
+        if key not in order:
             _kill_pid(pid)
 
     lock_path = Path(f"/tmp/.X{display_num}-lock")
