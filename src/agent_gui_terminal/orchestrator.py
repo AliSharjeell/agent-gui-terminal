@@ -1,0 +1,504 @@
+"""High-level multi-GUI orchestrator with exclusive agent leases, session cloning, and live events."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+import uuid
+from typing import Any
+
+from . import cua_bridge, display as display_mgr
+from .config import (
+    DEFAULT_LEASE_TTL_SECONDS,
+    display_to_cdp_port,
+    display_to_novnc_port,
+    display_to_vnc_port,
+    get_master_profile_dir,
+    get_profiles_dir,
+)
+from .models import GuiSession, LeaseInfo
+from .session_sync import clone_master_profile, sync_profile_to_master
+from .store import GuiNotFoundError, StateStore
+
+
+class EventBus:
+    """Ultra-lightweight in-process pub/sub for SSE real-time UI updates and cursor animations."""
+
+    def __init__(self) -> None:
+        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=128)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        self._subscribers.discard(q)
+
+    def publish(self, event_type: str, payload: dict[str, Any]) -> None:
+        msg = {"type": event_type, "ts": time.time(), **payload}
+        if not self._subscribers:
+            return
+        if self._loop and self._loop.is_running():
+            for q in list(self._subscribers):
+                self._loop.call_soon_threadsafe(self._safe_put, q, msg)
+        else:
+            for q in list(self._subscribers):
+                self._safe_put(q, msg)
+
+    @staticmethod
+    def _safe_put(q: asyncio.Queue[dict[str, Any]], msg: dict[str, Any]) -> None:
+        if q.full():
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            q.put_nowait(msg)
+        except asyncio.QueueFull:
+            pass
+
+
+def _sanitize_name(raw: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", raw.strip()).strip("-").lower()
+    if not cleaned:
+        cleaned = f"gui-{uuid.uuid4().hex[:6]}"
+    return cleaned[:40]
+
+
+class GuiOrchestrator:
+    """Coordinates multiple isolated X11 mini-GUIs with strict exclusive agent leasing."""
+
+    def __init__(
+        self,
+        store: StateStore | None = None,
+        events: EventBus | None = None,
+        *,
+        dry_run: bool = False,
+    ) -> None:
+        self.store = store or StateStore()
+        self.events = events or EventBus()
+        self.dry_run = dry_run
+
+    def list_sessions(
+        self,
+        *,
+        active_only: bool = False,
+        needs_human_only: bool = False,
+    ) -> list[GuiSession]:
+        return self.store.list_sessions(
+            active_only=active_only,
+            needs_human_only=needs_human_only,
+        )
+
+    def get(self, name: str) -> GuiSession:
+        return self.store.get(name)
+
+    def spawn(
+        self,
+        *,
+        name: str | None = None,
+        agent_id: str | None = None,
+        width: int = 1280,
+        height: int = 800,
+        from_master: bool = True,
+        launch_browser: bool = True,
+        url: str | None = None,
+        app: str | None = None,
+        is_master: bool = False,
+        ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
+    ) -> GuiSession:
+        if is_master:
+            session_name = "master"
+            if self.store.exists("master"):
+                return self.store.get("master")
+        else:
+            session_name = _sanitize_name(name) if name else f"gui-{uuid.uuid4().hex[:6]}"
+            if self.store.exists(session_name):
+                raise ValueError(
+                    f"GUI '{session_name}' already exists. Choose a different name or run 'agui ls'."
+                )
+
+        display_num = self.store.allocate_display_num(is_master=is_master)
+        display = f":{display_num}"
+        vnc_port = display_to_vnc_port(display_num)
+        novnc_port = display_to_novnc_port(display_num)
+        cdp_port = display_to_cdp_port(display_num)
+
+        master_dir = get_master_profile_dir()
+        if is_master:
+            profile_dir = master_dir
+        else:
+            profile_dir = get_profiles_dir() / session_name
+            if from_master:
+                clone_master_profile(master_dir, profile_dir)
+            else:
+                profile_dir.mkdir(parents=True, exist_ok=True)
+
+        pids: dict[str, int] = {}
+        dbus_address: str | None = None
+        active_app: str | None = None
+
+        if not self.dry_run:
+            pids, dbus_address = display_mgr.start_virtual_desktop(
+                session_name=session_name,
+                display_num=display_num,
+                width=width,
+                height=height,
+                vnc_port=vnc_port,
+                novnc_port=novnc_port,
+            )
+            if app:
+                app_pid, app_label = display_mgr.launch_app(
+                    session_name=session_name,
+                    display=display,
+                    dbus_address=dbus_address,
+                    app=app,
+                )
+                pids["app"] = app_pid
+                active_app = app_label
+            elif launch_browser:
+                try:
+                    pids["browser"] = display_mgr.launch_browser(
+                        session_name=session_name,
+                        display=display,
+                        dbus_address=dbus_address,
+                        profile_dir=str(profile_dir),
+                        cdp_port=cdp_port,
+                        width=width,
+                        height=height,
+                        url=url,
+                    )
+                    active_app = url or "chrome"
+                except Exception:
+                    active_app = "desktop"
+
+        now = time.time()
+        lease = (
+            LeaseInfo(
+                agent_id=agent_id.strip(),
+                lease_id=uuid.uuid4().hex[:12],
+                claimed_at=now,
+                expires_at=now + ttl_seconds,
+                last_action="spawn",
+                last_activity_at=now,
+            )
+            if agent_id and agent_id.strip()
+            else None
+        )
+
+        session = GuiSession(
+            name=session_name,
+            display=display,
+            display_num=display_num,
+            width=width,
+            height=height,
+            vnc_port=vnc_port,
+            novnc_port=novnc_port,
+            cdp_port=cdp_port,
+            is_master=is_master,
+            profile_dir=str(profile_dir),
+            dbus_address=dbus_address,
+            pids=pids,
+            status="busy" if lease else "free",
+            lease=lease,
+            active_app=active_app,
+        )
+        self.store.save(session)
+        self.events.publish("session_spawned", {"session": session.to_public_dict()})
+        return session
+
+    def stop(self, name: str, *, agent_id: str | None = None, force: bool = False) -> dict[str, Any]:
+        session = self.store.get(name)
+        if not force and session.lease is not None and agent_id and session.lease.agent_id != agent_id:
+            from .store import LeaseConflictError
+
+            raise LeaseConflictError(name, session.lease.agent_id, agent_id)
+        if not self.dry_run:
+            display_mgr.stop_virtual_desktop(session.pids, session.display_num)
+        self.store.delete(name)
+        self.events.publish("session_stopped", {"name": name})
+        return {"stopped": name, "display": session.display}
+
+    def claim(self, name: str, agent_id: str, ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS) -> GuiSession:
+        session = self.store.claim(name, agent_id, ttl_seconds=ttl_seconds)
+        self.events.publish("session_updated", {"session": session.to_public_dict()})
+        return session
+
+    def release(self, name: str, agent_id: str | None = None, *, force: bool = False) -> GuiSession:
+        session = self.store.release(name, agent_id=agent_id, force=force)
+        self.events.publish("session_updated", {"session": session.to_public_dict()})
+        return session
+
+    def need_human(
+        self,
+        name: str,
+        reason: str,
+        *,
+        agent_id: str | None = None,
+        app_or_url: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.set_needs_human(name, reason=reason, agent_id=agent_id, app_or_url=app_or_url)
+        self.events.publish(
+            "needs_human",
+            {
+                "name": name,
+                "reason": reason,
+                "session": session.to_public_dict(),
+            },
+        )
+        return {
+            "status": "needs_human",
+            "name": session.name,
+            "reason": reason,
+            "novnc_url": session.novnc_url,
+            "dashboard_url": "http://127.0.0.1:7800",
+            "terminal_cmd": f"agui attach {session.name}",
+            "resume_cmd": f"agui resume {session.name}",
+            "message_for_user": (
+                f"Action needed in mini-GUI '{session.name}': {reason}\n"
+                f"Open in browser: {session.novnc_url} (or dashboard http://127.0.0.1:7800)\n"
+                f"Or attach in terminal: agui attach {session.name}\n"
+                f"When finished, click 'hand back' in the web view or run: agui resume {session.name}"
+            ),
+        }
+
+    def resume_human(self, name: str) -> GuiSession:
+        session = self.store.resolve_human(name)
+        self.events.publish("human_resumed", {"name": name, "session": session.to_public_dict()})
+        return session
+
+    def sync_to_master(self, name: str) -> dict[str, Any]:
+        session = self.store.get(name)
+        if session.is_master:
+            return {"synced_items": 0, "note": "Session is already master"}
+        master_dir = get_master_profile_dir()
+        from pathlib import Path
+
+        res = sync_profile_to_master(Path(session.profile_dir), master_dir)
+        self.events.publish("profile_synced", {"from": name, **res})
+        return {"from": name, "master": str(master_dir), **res}
+
+    # ---- Cursor telemetry helper ----
+
+    def _emit_cursor(self, name: str, x: int, y: int, event: str) -> None:
+        is_click = event in ("click", "right_click", "double_click")
+        cursor = self.store.update_cursor(name, x, y, event, increment_click=is_click)
+        if cursor:
+            self.events.publish(
+                "cursor",
+                {
+                    "name": name,
+                    "x": cursor.x,
+                    "y": cursor.y,
+                    "event": cursor.last_event,
+                    "click_seq": cursor.click_seq,
+                },
+            )
+
+    # ---- Exclusive-locked CUA driver operations ----
+
+    def move(self, name: str, x: int, y: int, *, agent_id: str | None = None, smooth: bool = True) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"move({x},{y})")
+        if not self.dry_run:
+            cua_bridge.move_mouse(
+                session.display,
+                x,
+                y,
+                smooth=smooth,
+                on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev),
+            )
+        else:
+            self._emit_cursor(name, x, y, "move")
+        return {"ok": True, "name": name, "x": x, "y": y}
+
+    def click(
+        self,
+        name: str,
+        x: int,
+        y: int,
+        *,
+        button: str = "left",
+        clicks: int = 1,
+        agent_id: str | None = None,
+        smooth: bool = True,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"click({x},{y})")
+        if not self.dry_run:
+            res = cua_bridge.click(
+                session.display,
+                x,
+                y,
+                button=button,
+                clicks=clicks,
+                smooth=smooth,
+                on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev),
+            )
+        else:
+            self._emit_cursor(name, x, y, "click")
+            res = {"x": x, "y": y, "button": button, "clicks": clicks, "event": "click"}
+        return {"ok": True, "name": name, **res}
+
+    def drag(
+        self,
+        name: str,
+        from_x: int,
+        from_y: int,
+        to_x: int,
+        to_y: int,
+        *,
+        button: str = "left",
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(
+            name, agent_id, f"drag({from_x},{from_y}->{to_x},{to_y})"
+        )
+        if not self.dry_run:
+            res = cua_bridge.drag(
+                session.display,
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+                button=button,
+                on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev),
+            )
+        else:
+            self._emit_cursor(name, to_x, to_y, "drag")
+            res = {"from": [from_x, from_y], "to": [to_x, to_y], "button": button}
+        return {"ok": True, "name": name, **res}
+
+    def scroll(
+        self,
+        name: str,
+        delta_y: int,
+        *,
+        x: int | None = None,
+        y: int | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"scroll({delta_y})")
+        if not self.dry_run:
+            res = cua_bridge.scroll(
+                session.display,
+                delta_y,
+                x=x,
+                y=y,
+                on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev),
+            )
+        else:
+            res = {"x": x or 0, "y": y or 0, "delta_y": delta_y}
+        return {"ok": True, "name": name, **res}
+
+    def type_text(
+        self,
+        name: str,
+        text: str,
+        *,
+        delay_ms: int = 12,
+        enter: bool = False,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"type({len(text)} chars)")
+        if not self.dry_run:
+            res = cua_bridge.type_text(session.display, text, delay_ms=delay_ms, enter=enter)
+        else:
+            res = {"typed_chars": len(text), "enter": enter}
+        return {"ok": True, "name": name, **res}
+
+    def press_key(self, name: str, keys: str, *, agent_id: str | None = None) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"key({keys})")
+        if not self.dry_run:
+            res = cua_bridge.press_key(session.display, keys)
+        else:
+            res = {"keys": keys}
+        return {"ok": True, "name": name, **res}
+
+    def open_in_gui(
+        self,
+        name: str,
+        *,
+        url: str | None = None,
+        app: str | None = None,
+        command: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        label = url or app or command or "open"
+        session = self.store.assert_and_touch_lease(name, agent_id, f"open({label})")
+        if self.dry_run:
+            self.store.update_active_app(name, label)
+            return {"ok": True, "name": name, "opened": label}
+
+        if url:
+            pid = display_mgr.launch_browser(
+                session_name=session.name,
+                display=session.display,
+                dbus_address=session.dbus_address,
+                profile_dir=session.profile_dir,
+                cdp_port=session.cdp_port,
+                width=session.width,
+                height=session.height,
+                url=url,
+            )
+            self.store.update_active_app(name, url)
+            self.events.publish("session_updated", {"session": self.store.get(name).to_public_dict()})
+            return {"ok": True, "name": name, "opened": url, "pid": pid}
+
+        pid, app_label = display_mgr.launch_app(
+            session_name=session.name,
+            display=session.display,
+            dbus_address=session.dbus_address,
+            app=app,
+            command=command,
+        )
+        session.pids[f"app_{app_label}_{pid}"] = pid
+        session.active_app = app_label
+        self.store.save(session)
+        self.events.publish("session_updated", {"session": session.to_public_dict()})
+        return {"ok": True, "name": name, "opened": app_label, "pid": pid}
+
+    def screenshot(
+        self,
+        name: str,
+        *,
+        fmt: str = "png",
+        max_width: int | None = None,
+        quality: int = 75,
+    ) -> bytes:
+        session = self.store.get(name)
+        return cua_bridge.screenshot_bytes(
+            session.display,
+            fmt=fmt,
+            max_width=max_width,
+            quality=quality,
+        )
+
+    def inspect_state(self, name: str) -> dict[str, Any]:
+        session = self.store.get(name)
+        state = cua_bridge.cua_driver_state(session.display, session.dbus_address)
+        return {"session": session.to_public_dict(), **state}
+
+    def cua_doctor(self, name: str) -> dict[str, Any]:
+        session = self.store.get(name)
+        return cua_bridge.cua_driver_doctor(session.display, session.dbus_address)
+
+    def cua_tool(
+        self,
+        name: str,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"cua:{tool_name}")
+        return cua_bridge.call_cua_driver_tool(
+            session.display,
+            session.dbus_address,
+            tool_name,
+            arguments=arguments,
+        )
