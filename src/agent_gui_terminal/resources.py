@@ -62,13 +62,24 @@ def _read_loadavg() -> tuple[float, float, float]:
     return (0.0, 0.0, 0.0)
 
 
-def _proc_rss_kb(pid: int) -> int:
+def _proc_mem_kb(pid: int) -> int:
+    """Read proportional physical RAM (Pss) to avoid double-counting shared Chrome/WebKit libs."""
+    smaps = Path(f"/proc/{pid}/smaps_rollup")
+    if smaps.exists():
+        try:
+            for line in smaps.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("Pss:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1])
+        except OSError:
+            pass
     status = Path(f"/proc/{pid}/status")
     if not status.exists():
         return 0
     try:
         for line in status.read_text(encoding="utf-8", errors="ignore").splitlines():
-            if line.startswith("VmRSS:"):
+            if line.startswith("RssAnon:") or line.startswith("VmRSS:"):
                 parts = line.split()
                 if len(parts) >= 2 and parts[1].isdigit():
                     return int(parts[1])
@@ -78,15 +89,12 @@ def _proc_rss_kb(pid: int) -> int:
 
 
 def _collect_descendant_pids(root_pids: set[int]) -> set[int]:
-    """Walk /proc once to include child processes (e.g. Chrome renderers / WebKit web processes)."""
+    """Walk /proc once to include descendant child processes (e.g. Chrome renderers / WebKit web processes)."""
     proc_root = Path("/proc")
     if not proc_root.exists() or not root_pids:
         return set(root_pids)
 
     children_by_ppid: dict[int, list[int]] = {}
-    pgid_to_pids: dict[int, list[int]] = {}
-    root_pgids: set[int] = set()
-
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():
             continue
@@ -95,21 +103,14 @@ def _collect_descendant_pids(root_pids: set[int]) -> set[int]:
         try:
             raw = stat_file.read_text(encoding="utf-8", errors="ignore")
             after = raw.rsplit(")", 1)[-1].split()
-            if len(after) < 3:
+            if len(after) < 2:
                 continue
             ppid = int(after[1])
-            pgid = int(after[2])
         except (OSError, ValueError):
             continue
         children_by_ppid.setdefault(ppid, []).append(pid)
-        pgid_to_pids.setdefault(pgid, []).append(pid)
-        if pid in root_pids:
-            root_pgids.add(pgid)
 
     found: set[int] = set(root_pids)
-    for pgid in root_pgids:
-        found.update(pgid_to_pids.get(pgid, ()))
-
     stack = list(found)
     while stack:
         cur = stack.pop()
@@ -121,12 +122,12 @@ def _collect_descendant_pids(root_pids: set[int]) -> set[int]:
 
 
 def measure_pids_rss_mb(pids: dict[str, int]) -> float:
-    """Estimate total resident RAM (MiB) used by a mini-GUI's processes and their children."""
+    """Estimate true physical RAM (PSS MiB) used by a mini-GUI's processes and their children."""
     roots = {int(p) for p in pids.values() if p and int(p) > 0}
     if not roots:
         return 0.0
     all_pids = _collect_descendant_pids(roots)
-    total_kb = sum(_proc_rss_kb(pid) for pid in all_pids)
+    total_kb = sum(_proc_mem_kb(pid) for pid in all_pids)
     return round(total_kb / 1024.0, 1)
 
 
