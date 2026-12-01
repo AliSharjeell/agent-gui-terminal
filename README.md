@@ -2,7 +2,7 @@
 
 <p align="center">
 Spawn isolated Linux mini-OS desktops from your terminal driven by AI agents to perform tasks — built for <strong>Windows (WSL2)</strong>, <strong>native Linux</strong>, and <strong>macOS</strong>.<br/>
-Watch 6+ agents drive Chrome and desktop apps live in a minimal dark zinc grid, control them inside your terminal, tile windows Hyprland-style, and share logged-in sessions with zero mouse stealing.
+Watch 6+ agents drive Chrome and desktop apps live, control them inside your terminal, tile windows Hyprland-style, and share logged-in sessions with zero mouse stealing.
 </p>
 
 <p align="center">
