@@ -408,8 +408,9 @@ border_color = #3f3f46 95
 
 panel_items = L
 panel_size = 316 58
+panel_shrink = 1
 panel_margin = 0 6
-panel_padding = 14 6 10
+panel_padding = 12 6 10
 panel_background_id = 1
 wm_menu = 0
 panel_dock = 0
