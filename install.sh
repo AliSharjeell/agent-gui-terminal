@@ -28,6 +28,20 @@ case "$(uname -s)" in
     ;;
 esac
 
+# Auto-install agent-gui-terminal SKILL.md into standard agent skill folders
+SKILL_SRC="$INSTALL_DIR/skills/agent-gui-terminal/SKILL.md"
+if [ -f "$SKILL_SRC" ]; then
+  mkdir -p "$HOME/.agents/skills/agent-gui-terminal"
+  cp "$SKILL_SRC" "$HOME/.agents/skills/agent-gui-terminal/SKILL.md"
+  for agent_root in "$HOME/.gemini/antigravity" "$HOME/.claude" "$HOME/.codex" "$HOME/.cursor"; do
+    if [ -d "$agent_root" ]; then
+      mkdir -p "$agent_root/skills/agent-gui-terminal"
+      cp "$SKILL_SRC" "$agent_root/skills/agent-gui-terminal/SKILL.md"
+    fi
+  done
+  echo "[agui] Installed agent skill into detected agent skill directories."
+fi
+
 echo ""
 echo "[agui] Done! Try:"
 echo "  agui health"
