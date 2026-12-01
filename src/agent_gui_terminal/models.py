@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 GuiStatus = Literal["free", "busy", "needs_human", "stopped"]
+BrowserEngine = Literal["auto", "chrome", "chrome-lite", "webkit", "netsurf", "none"]
 
 
 class LeaseInfo(BaseModel):
@@ -56,6 +57,9 @@ class GuiSession(BaseModel):
     human_request: HumanRequest | None = None
     cursor: CursorState = Field(default_factory=CursorState)
     active_app: str | None = None
+    lite: bool = False
+    browser_engine: str | None = None
+    rss_mb: float | None = None
     created_at: float = Field(default_factory=time.time)
 
     @property
@@ -86,6 +90,9 @@ class SpawnRequest(BaseModel):
     height: int = 800
     from_master: bool = True
     launch_browser: bool = True
+    browser: BrowserEngine = "auto"
+    lite: bool | None = None
+    force_low_ram: bool = False
     url: str | None = None
     app: str | None = None
     is_master: bool = False
@@ -148,6 +155,7 @@ class KeyRequest(BaseModel):
 
 class OpenAppRequest(BaseModel):
     url: str | None = None
+    browser: BrowserEngine | None = None
     app: str | None = None  # browser | galculator | mousepad | xterm | xcalc | xclock | custom command
     command: str | None = None
     cwd: str | None = None

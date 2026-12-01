@@ -436,16 +436,54 @@ def cmd_setup() -> None:
 
 @app.command("health")
 def cmd_health(json_out: bool = typer.Option(False, "--json")) -> None:
-    """Check daemon health and trycua driver availability."""
+    """Check daemon health, host RAM/CPU headroom, and trycua driver availability."""
     data = _api("GET", "/api/health")
     if json_out:
         _print_json(data)
         return
+    res = data.get("resources") or {}
+    ram_str = ""
+    if res.get("mem_total_mb"):
+        ram_str = (
+            f"  ram={res['mem_available_mb']}/{res['mem_total_mb']}MiB free "
+            f"(profile={res.get('profile')}, pressure={res.get('pressure')}, load={res.get('load_1m')})"
+        )
     console.print(
         f"[green]ok[/green]  v{data['version']}  "
         f"guis={data['sessions_total']} (active={data['sessions_active']})  "
-        f"cua-driver={'ready' if data['cua_driver_installed'] else 'fallback'}"
+        f"cua-driver={'ready' if data['cua_driver_installed'] else 'fallback'}{ram_str}"
     )
+
+
+@app.command("stats")
+def cmd_stats(json_out: bool = typer.Option(False, "--json")) -> None:
+    """Show host RAM, swap, CPU load, per-GUI RSS usage, and safe concurrency advice."""
+    data = _api("GET", "/api/resources")
+    if json_out:
+        _print_json(data)
+        return
+    r = data.get("resources") or {}
+    pressure = r.get("pressure", "ok")
+    p_color = {"ok": "green", "elevated": "yellow", "critical": "red"}.get(pressure, "dim")
+    console.print(
+        f"[bold]Host Resources[/bold]  profile=[cyan]{r.get('profile')}[/cyan]  "
+        f"pressure=[{p_color}]{pressure}[/{p_color}]"
+    )
+    console.print(
+        f"  RAM: {r.get('mem_used_mb', 0)}/{r.get('mem_total_mb', 0)} MiB used "
+        f"({r.get('mem_available_mb', 0)} MiB free, {r.get('mem_used_pct', 0)}%)  "
+        f"Swap: {r.get('swap_used_mb', 0)}/{r.get('swap_total_mb', 0)} MiB"
+    )
+    console.print(
+        f"  CPU: {r.get('cpu_count', 1)} vCPU  load={r.get('load_1m', 0)} / {r.get('load_5m', 0)} / {r.get('load_15m', 0)}  "
+        f"recommended_browser={r.get('recommended_browser')}  max_guis={r.get('recommended_max_guis')}"
+    )
+    per_rss = r.get("per_session_rss_mb") or {}
+    if per_rss:
+        rss_parts = ", ".join(f"{k}={v}MiB" for k, v in per_rss.items())
+        console.print(f"  GUIs RSS: {rss_parts}")
+    if r.get("advice"):
+        console.print(f"  [dim]{r['advice']}[/dim]")
 
 
 @app.command("ls")
@@ -454,15 +492,21 @@ def cmd_ls(
     needs_human: bool = typer.Option(False, "--needs-human", help="Only show GUIs waiting on human action."),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON for agents."),
 ) -> None:
-    """List mini-GUIs, active agent leases, displays, CDP URLs, and live noVNC links."""
+    """List mini-GUIs, active agent leases, displays, RAM usage, CDP URLs, and live noVNC links."""
     data = _api("GET", "/api/guis", params={"active_only": active, "needs_human": needs_human})
     guis = data.get("guis", [])
+    res = data.get("resources") or {}
     if json_out:
         _print_json(data)
         return
 
     if not guis:
         console.print("[dim]No matching mini-GUIs running. Spawn one with: agui spawn --agent <id>[/dim]")
+        if res.get("mem_total_mb"):
+            console.print(
+                f"[dim]Host: {res['mem_available_mb']}/{res['mem_total_mb']} MiB free · "
+                f"profile={res.get('profile')} · recommended_browser={res.get('recommended_browser')}[/dim]"
+            )
         return
 
     table = Table(show_header=True, header_style="dim", box=None, pad_edge=False)
@@ -470,6 +514,7 @@ def cmd_ls(
     table.add_column("DISP")
     table.add_column("STATUS")
     table.add_column("AGENT")
+    table.add_column("RAM", style="dim")
     table.add_column("APP / ACTION", style="dim")
     table.add_column("CDP")
     table.add_column("LIVE VIEW")
@@ -489,16 +534,24 @@ def cmd_ls(
             if status == "needs_human"
             else (lease.get("last_action") or g.get("active_app") or "-")
         )
+        rss = f"{g['rss_mb']:.0f}M" if g.get("rss_mb") is not None else "-"
         table.add_row(
             g["name"],
             g["display"],
             st,
             owner,
-            str(detail)[:36],
+            rss,
+            str(detail)[:32],
             f":{g['cdp_port']}",
             f"http://127.0.0.1:{g['novnc_port']}",
         )
     console.print(table)
+    if res.get("mem_total_mb"):
+        console.print(
+            f"[dim]Host: {res['mem_available_mb']}/{res['mem_total_mb']} MiB free · "
+            f"swap {res.get('swap_used_mb', 0)} MiB · load {res.get('load_1m', 0)} · "
+            f"pressure={res.get('pressure')}[/dim]"
+        )
 
 
 @app.command("master")
@@ -532,12 +585,28 @@ def cmd_spawn(
     width: int = typer.Option(1280, "--width"),
     height: int = typer.Option(800, "--height"),
     from_master: bool = typer.Option(True, "--from-master/--fresh", help="Clone logged-in Chrome sessions from master."),
-    browser: bool = typer.Option(True, "--browser/--no-browser", help="Launch Chrome automatically."),
+    browser: bool = typer.Option(True, "--browser/--no-browser", help="Launch browser automatically."),
+    browser_engine: str = typer.Option(
+        "auto",
+        "--engine",
+        "--browser-engine",
+        help="Browser engine: auto | chrome | chrome-lite | webkit (badwolf/surf/epiphany) | netsurf | none.",
+    ),
+    lite: Optional[bool] = typer.Option(
+        None,
+        "--lite/--full",
+        help="Low-RAM desktop mode (1024x640x16, no GLX/AT-SPI/dock, nice/ionice). Auto-enabled on <=2.2 GB hosts.",
+    ),
+    force_low_ram: bool = typer.Option(
+        False,
+        "--force-low-ram",
+        help="Override the low-RAM OOM guardrail (use with caution on 1 GB VMs).",
+    ),
     url: Optional[str] = typer.Option(None, "--url", help="Initial URL to open."),
     app_name: Optional[str] = typer.Option(None, "--app", help="Launch a desktop app instead (galculator, mousepad, xterm, xcalc)."),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
-    """Spawn a new isolated mini-GUI (pre-logged-in from master by default)."""
+    """Spawn a new isolated mini-GUI (auto-adapts to low-RAM VMs and pre-clones sessions from master)."""
     agent_id = _default_agent(agent)
     data = _api(
         "POST",
@@ -548,7 +617,10 @@ def cmd_spawn(
             "width": width,
             "height": height,
             "from_master": from_master,
-            "launch_browser": browser and not bool(app_name),
+            "launch_browser": browser and not bool(app_name) and browser_engine != "none",
+            "browser": browser_engine,
+            "lite": lite,
+            "force_low_ram": force_low_ram,
             "url": url,
             "app": app_name,
         },
@@ -557,10 +629,13 @@ def cmd_spawn(
     if json_out:
         _print_json(data)
         return
+    mode_tag = f"lite/{gui.get('browser_engine')}" if gui.get("lite") else str(gui.get("browser_engine") or "desktop")
     console.print(
-        f"[bold]{gui['name']}[/bold] spawned  display={gui['display']}  "
+        f"[bold]{gui['name']}[/bold] spawned  display={gui['display']} ({gui['width']}x{gui['height']} {mode_tag})  "
         f"owner={agent_id or 'free'}  cdp={gui['cdp_url']}  view={gui['novnc_url']}"
     )
+    if data.get("resource_warning"):
+        console.print(f"[yellow]note:[/yellow] {data['resource_warning']}")
 
 
 @app.command("stop")
@@ -799,7 +874,8 @@ def cmd_key(
 @app.command("open")
 def cmd_open(
     name: str = typer.Argument(...),
-    url: Optional[str] = typer.Option(None, "--url", "-u", help="Open a URL in Chrome."),
+    url: Optional[str] = typer.Option(None, "--url", "-u", help="Open a URL in the GUI's browser."),
+    browser_engine: Optional[str] = typer.Option(None, "--engine", "--browser-engine", help="Override browser engine: chrome | chrome-lite | webkit | netsurf."),
     app_name: Optional[str] = typer.Option(None, "--app", help="Open a desktop app (files, terminal, mousepad, galculator, xterm, xcalc)."),
     command: Optional[str] = typer.Option(None, "--cmd", help="Run an arbitrary GUI command."),
     cwd: Optional[str] = typer.Option(None, "--cwd", help="Optional working directory inside the VM (Windows paths auto-translate on WSL2)."),
@@ -812,6 +888,7 @@ def cmd_open(
         f"/api/guis/{name}/open",
         json_body={
             "url": url,
+            "browser": browser_engine,
             "app": app_name,
             "command": command,
             "cwd": cwd,

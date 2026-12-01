@@ -25,8 +25,13 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "gui_resources",
+        "description": "Inspect live host RAM, swap, CPU load, per-GUI RSS usage, and safe browser/concurrency recommendations before spawning mini-GUIs.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "gui_list",
-        "description": "List all mini-GUIs, showing which agent exclusively owns each GUI, status (free/busy/needs_human), CDP URL, and live noVNC URL.",
+        "description": "List all mini-GUIs (with per-GUI RAM usage, exclusive owner, status, CDP & noVNC URLs) plus host resource headroom.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -37,7 +42,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "gui_spawn",
-        "description": "Create a new isolated mini-GUI exclusively leased to your agent_id. Pre-clones logged-in Chrome sessions from master by default.",
+        "description": "Create a new isolated mini-GUI exclusively leased to your agent_id. Auto-adapts to low-RAM hosts (lite mode + webkit/chrome-lite) and enforces OOM guardrails.",
         "inputSchema": {
             "type": "object",
             "required": ["agent_id"],
@@ -45,7 +50,15 @@ TOOLS: list[dict[str, Any]] = [
                 "agent_id": {"type": "string", "description": "Your unique agent identifier."},
                 "name": {"type": "string", "description": "Optional GUI name."},
                 "from_master": {"type": "boolean", "default": True},
-                "url": {"type": "string", "description": "Optional initial URL to open in Chrome."},
+                "browser": {
+                    "type": "string",
+                    "enum": ["auto", "chrome", "chrome-lite", "webkit", "netsurf", "none"],
+                    "default": "auto",
+                    "description": "Browser engine ('auto' picks webkit/chrome-lite on <=2.2 GB RAM hosts).",
+                },
+                "lite": {"type": "boolean", "description": "Low-RAM 1024x640x16 desktop mode with nice/ionice (auto-enabled on low-RAM hosts)."},
+                "force_low_ram": {"type": "boolean", "default": False},
+                "url": {"type": "string", "description": "Optional initial URL to open."},
                 "app": {"type": "string", "description": "Optional Linux desktop app to launch (galculator, mousepad, xterm, xcalc)."},
                 "width": {"type": "integer", "default": 1280},
                 "height": {"type": "integer", "default": 800},
@@ -295,7 +308,10 @@ def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]
     payload: dict[str, Any] | None = None
     params: dict[str, Any] | None = None
 
-    if tool_name == "gui_list":
+    if tool_name == "gui_resources":
+        method = "GET"
+        path = "/api/resources"
+    elif tool_name == "gui_list":
         method = "GET"
         path = "/api/guis"
         params = {
@@ -304,11 +320,15 @@ def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]
         }
     elif tool_name == "gui_spawn":
         path = "/api/guis"
+        browser_eng = args.get("browser", "auto")
         payload = {
             "name": args.get("name"),
             "agent_id": args["agent_id"],
             "from_master": args.get("from_master", True),
-            "launch_browser": not bool(args.get("app")),
+            "launch_browser": (not bool(args.get("app"))) and browser_eng != "none",
+            "browser": browser_eng,
+            "lite": args.get("lite"),
+            "force_low_ram": bool(args.get("force_low_ram", False)),
             "url": args.get("url"),
             "app": args.get("app"),
             "width": args.get("width", 1280),

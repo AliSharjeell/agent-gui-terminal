@@ -42,4 +42,4 @@ Register `agui-mcp` (or `agui mcp`) as a `stdio` MCP server in Antigravity, Code
 }
 ```
 
-Available MCP tools: `gui_get_skill`, `gui_list`, `gui_spawn`, `gui_claim`, `gui_release`, `gui_stop`, `gui_screenshot`, `gui_state`, `gui_click`, `gui_move`, `gui_type`, `gui_key`, `gui_scroll`, `gui_open`, `gui_exec`, `gui_logs`, `gui_window`, `gui_need_human`, `gui_cua_tool`.
+Available MCP tools: `gui_get_skill`, `gui_resources`, `gui_list`, `gui_spawn`, `gui_claim`, `gui_release`, `gui_stop`, `gui_screenshot`, `gui_state`, `gui_click`, `gui_move`, `gui_type`, `gui_key`, `gui_scroll`, `gui_open`, `gui_exec`, `gui_logs`, `gui_window`, `gui_need_human`, `gui_cua_tool`.

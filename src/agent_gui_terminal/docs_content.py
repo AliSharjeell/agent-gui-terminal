@@ -43,9 +43,14 @@ You are an external agent (Antigravity, Codex, Claude Code, Cursor, etc.) drivin
    - `agui exec <gui-name> "pytest -q" --cwd /path/to/app --agent <your-id>` — run commands/tests synchronously and capture stdout/stderr/exit_code.
    - `agui logs <gui-name>` — tail stdout/stderr logs of background apps.
    - Built-in apps: `agui open <gui-name> --app files|terminal|mousepad|galculator` or `--url http://127.0.0.1:5173`.
-7. **Self-update from GitHub**:
+7. **Resource awareness on 1–2 GB VMs**:
+   - Check `agui stats --json` or `resources` inside `agui ls --json` before spawning.
+   - On `low_ram` hosts (`<= 2.2 GB` RAM), `agui` auto-enables `--lite` (`1024x640x16`, `nice`/`ionice`) and uses lightweight `webkit` (`badwolf`/`surf`, ~80 MB) or `chrome-lite` (~150 MB).
+   - Never open a second headless browser (like T3 `preview_open`) on the same 1 GB VM to view `http://127.0.0.1:7800` — use `agui shot` or share the link for the user's own browser.
+   - On HTTP `507 resource_pressure`, stop idle GUIs (`agui stop <name>`) instead of retrying.
+8. **Self-update from GitHub**:
    - Whenever the user asks to update `agent-gui-terminal` / `agui`, run `agui update --json` (pulls latest GitHub commit, refreshes packages & skills, and restarts the daemon cleanly).
-8. **Always clean up when done**:
+9. **Always clean up when done**:
    - Release your lease (`agui release <gui-name> --agent <your-id>`) or destroy the GUI (`agui stop <gui-name> --agent <your-id>`).
 """
 

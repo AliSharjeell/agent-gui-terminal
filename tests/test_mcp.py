@@ -11,6 +11,7 @@ def test_mcp_tool_catalog_covers_core_cua_and_locking_tools():
     names = {t["name"] for t in TOOLS}
     expected = {
         "gui_get_skill",
+        "gui_resources",
         "gui_list",
         "gui_spawn",
         "gui_claim",

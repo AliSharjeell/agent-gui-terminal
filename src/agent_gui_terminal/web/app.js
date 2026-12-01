@@ -2,6 +2,7 @@
   const grid = document.getElementById("grid");
   const emptyEl = document.getElementById("empty");
   const countsEl = document.getElementById("counts");
+  const hostStatsEl = document.getElementById("host-stats");
   const modal = document.getElementById("modal");
   const modalTitle = document.getElementById("modal-title");
   const modalFrame = document.getElementById("modal-frame");
@@ -9,7 +10,8 @@
   const btnMode = document.getElementById("btn-mode");
 
   const urlParams = new URLSearchParams(window.location.search);
-  const initialMode = urlParams.get("mode") === "snap" ? "snap" : "vnc";
+  const explicitMode = urlParams.get("mode");
+  const initialMode = explicitMode === "snap" ? "snap" : "vnc";
   const isHdSnap = urlParams.get("hd") === "1";
   const initialFilter = ["all", "active", "human"].includes(urlParams.get("filter"))
     ? urlParams.get("filter")
@@ -24,8 +26,33 @@
     guis: new Map(),
     filter: initialFilter,
     mode: initialMode, // "vnc" (interactive noVNC) or "snap" (ultra-low-CPU snapshot polling)
+    snapIntervalMs: 900,
     snapTimer: null,
+    resources: null,
   };
+
+  function renderHostStats(res) {
+    if (!hostStatsEl || !res || !res.mem_total_mb) return;
+    state.resources = res;
+    hostStatsEl.textContent = `${res.mem_available_mb}/${res.mem_total_mb}M free · load ${res.load_1m}`;
+    hostStatsEl.style.color =
+      res.pressure === "critical"
+        ? "#f87171"
+        : res.pressure === "elevated"
+        ? "#fbbf24"
+        : "";
+    // On low-RAM servers (<=2.2 GB), auto-default to low-CPU snapshot mode unless ?mode=vnc was explicitly requested
+    if (res.profile === "low_ram" && !explicitMode && state.mode === "vnc") {
+      state.mode = "snap";
+      state.snapIntervalMs = 2500;
+      btnMode.textContent = "mode: snap (lite)";
+      for (const tile of Array.from(grid.children)) {
+        const gui = state.guis.get(tile.dataset.name);
+        if (gui) mountMedia(tile, gui);
+      }
+      syncSnapLoop();
+    }
+  }
   btnMode.textContent = `mode: ${state.mode}`;
   if (state.mode === "snap") {
     syncSnapLoop();
@@ -238,7 +265,7 @@
           img.src = snapSrc(name);
         }
       }
-    }, 900);
+    }, state.snapIntervalMs);
   }
 
   document.getElementById("btn-master").addEventListener("click", async () => {
@@ -289,6 +316,7 @@
       const data = await res.json();
       state.guis.clear();
       for (const g of data.guis || []) state.guis.set(g.name, g);
+      if (data.resources) renderHostStats(data.resources);
       reconcile();
       for (const g of data.guis || []) {
         if (g.cursor && (g.cursor.x > 0 || g.cursor.y > 0)) {

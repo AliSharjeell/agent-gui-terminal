@@ -6,9 +6,9 @@ import asyncio
 import re
 import time
 import uuid
-from typing import Any
+from typing import Any, Callable
 
-from . import cua_bridge, display as display_mgr, window_mgr
+from . import cua_bridge, display as display_mgr, resources as res_mgr, window_mgr
 from .config import (
     DEFAULT_LEASE_TTL_SECONDS,
     display_to_cdp_port,
@@ -80,10 +80,19 @@ class GuiOrchestrator:
         events: EventBus | None = None,
         *,
         dry_run: bool = False,
+        resource_provider: Callable[[list[GuiSession]], dict[str, Any]] | None = None,
     ) -> None:
         self.store = store or StateStore()
         self.events = events or EventBus()
         self.dry_run = dry_run
+        self._resource_provider = resource_provider
+        self._last_spawn_warning: str | None = None
+
+    def get_resources(self, sessions: list[GuiSession] | None = None) -> dict[str, Any]:
+        sess_list = sessions if sessions is not None else self.store.list_sessions()
+        if self._resource_provider is not None:
+            return self._resource_provider(sess_list)
+        return res_mgr.get_host_resources(sessions=None if self.dry_run else sess_list)
 
     def reconcile_sessions(self) -> list[str]:
         """Prune zombie sessions whose Xvfb died (e.g. after WSL2 restart) and self-heal VNC bridges."""
@@ -116,10 +125,14 @@ class GuiOrchestrator:
         needs_human_only: bool = False,
     ) -> list[GuiSession]:
         self.reconcile_sessions()
-        return self.store.list_sessions(
+        sessions = self.store.list_sessions(
             active_only=active_only,
             needs_human_only=needs_human_only,
         )
+        if not self.dry_run:
+            for s in sessions:
+                s.rss_mb = res_mgr.measure_pids_rss_mb(s.pids)
+        return sessions
 
     def get(self, name: str) -> GuiSession:
         session = self.store.get(name)
@@ -129,6 +142,8 @@ class GuiOrchestrator:
             raise GuiNotFoundError(
                 f"GUI '{name}' is no longer running (its X11 display exited). Spawn a new one with 'agui spawn'."
             )
+        if not self.dry_run:
+            session.rss_mb = res_mgr.measure_pids_rss_mb(session.pids)
         return session
 
     def spawn(
@@ -140,6 +155,9 @@ class GuiOrchestrator:
         height: int = 800,
         from_master: bool = True,
         launch_browser: bool = True,
+        browser: str = "auto",
+        lite: bool | None = None,
+        force_low_ram: bool = False,
         url: str | None = None,
         app: str | None = None,
         is_master: bool = False,
@@ -156,6 +174,35 @@ class GuiOrchestrator:
                 raise ValueError(
                     f"GUI '{session_name}' already exists. Choose a different name or run 'agui ls'."
                 )
+
+        existing = self.store.list_sessions()
+        snapshot = self.get_resources(existing)
+
+        # Auto-engage lite mode & lightweight browser engine on constrained hosts (<= 2.2 GB RAM)
+        use_lite = lite if lite is not None else (snapshot.get("profile") == "low_ram")
+        eff_width = 1024 if (use_lite and width == 1280) else width
+        eff_height = 640 if (use_lite and height == 800) else height
+
+        wants_browser = bool(launch_browser and not app and browser != "none")
+        if not wants_browser:
+            resolved_browser = "none"
+        elif browser == "auto":
+            rec = snapshot.get("recommended_browser", "chrome")
+            resolved_browser = rec if rec != "none" else "chrome-lite"
+        else:
+            resolved_browser = browser
+
+        # Enforce RAM/load guardrails so agents never OOM-crash a 1 GB cloud VM
+        allowed, warning, err = res_mgr.check_spawn_budget(
+            snapshot,
+            active_count=len(existing),
+            wants_browser=wants_browser,
+            browser_engine=resolved_browser,
+            force_low_ram=force_low_ram,
+        )
+        if not allowed and err is not None:
+            raise err
+        self._last_spawn_warning = warning
 
         display_num = self.store.allocate_display_num(is_master=is_master)
         display = f":{display_num}"
@@ -181,12 +228,13 @@ class GuiOrchestrator:
             pids, dbus_address = display_mgr.start_virtual_desktop(
                 session_name=session_name,
                 display_num=display_num,
-                width=width,
-                height=height,
+                width=eff_width,
+                height=eff_height,
                 vnc_port=vnc_port,
                 novnc_port=novnc_port,
                 profile_dir=str(profile_dir),
                 cdp_port=cdp_port,
+                lite=use_lite,
             )
             if app:
                 app_pid, app_label = display_mgr.launch_app(
@@ -197,7 +245,7 @@ class GuiOrchestrator:
                 )
                 pids["app"] = app_pid
                 active_app = app_label
-            elif launch_browser:
+            elif wants_browser:
                 try:
                     pids["browser"] = display_mgr.launch_browser(
                         session_name=session_name,
@@ -205,11 +253,13 @@ class GuiOrchestrator:
                         dbus_address=dbus_address,
                         profile_dir=str(profile_dir),
                         cdp_port=cdp_port,
-                        width=width,
-                        height=height,
+                        width=eff_width,
+                        height=eff_height,
                         url=url,
+                        engine=resolved_browser,
+                        lite=use_lite,
                     )
-                    active_app = url or "chrome"
+                    active_app = url or resolved_browser
                 except Exception:
                     active_app = "desktop"
 
@@ -231,8 +281,8 @@ class GuiOrchestrator:
             name=session_name,
             display=display,
             display_num=display_num,
-            width=width,
-            height=height,
+            width=eff_width,
+            height=eff_height,
             vnc_port=vnc_port,
             novnc_port=novnc_port,
             cdp_port=cdp_port,
@@ -243,6 +293,8 @@ class GuiOrchestrator:
             status="busy" if lease else "free",
             lease=lease,
             active_app=active_app,
+            lite=use_lite,
+            browser_engine=resolved_browser,
         )
         self.store.save(session)
         self.events.publish("session_spawned", {"session": session.to_public_dict()})
@@ -459,6 +511,7 @@ class GuiOrchestrator:
         name: str,
         *,
         url: str | None = None,
+        browser: str | None = None,
         app: str | None = None,
         command: str | None = None,
         cwd: str | None = None,
@@ -471,6 +524,9 @@ class GuiOrchestrator:
             return {"ok": True, "name": name, "opened": label}
 
         if url:
+            engine = browser or session.browser_engine or ("chrome-lite" if session.lite else "chrome")
+            if engine in ("auto", "none"):
+                engine = "chrome-lite" if session.lite else "chrome"
             pid = display_mgr.launch_browser(
                 session_name=session.name,
                 display=session.display,
@@ -480,10 +536,12 @@ class GuiOrchestrator:
                 width=session.width,
                 height=session.height,
                 url=url,
+                engine=engine,
+                lite=session.lite,
             )
             self.store.update_active_app(name, url)
             self.events.publish("session_updated", {"session": self.store.get(name).to_public_dict()})
-            return {"ok": True, "name": name, "opened": url, "pid": pid}
+            return {"ok": True, "name": name, "opened": url, "browser": engine, "pid": pid}
 
         pid, app_label = display_mgr.launch_app(
             session_name=session.name,

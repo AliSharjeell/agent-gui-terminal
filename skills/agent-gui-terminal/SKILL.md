@@ -30,6 +30,28 @@ Use `agui` (or the `agui-mcp` stdio MCP server) whenever you need a visual brows
   agui stop <name> --agent <your-id>
   ```
 
+## 1b. Host RAM & CPU Awareness (CRITICAL on 1–2 GB Cloud VMs)
+
+`agui` tracks live host RAM, swap, CPU load, and per-GUI RSS usage automatically so you never OOM or swap-thrash a constrained server (such as an Oracle Free Tier 1 GB VM):
+
+```bash
+agui stats --json    # Check mem_available_mb, swap_used_mb, load_1m, profile (low_ram|balanced|standard), pressure, advice
+agui ls --json       # Also includes `resources` + per-GUI `rss_mb`
+```
+
+- **Auto-Lite Mode (`profile: "low_ram"`, `<= 2.2 GB` RAM)**:
+  - `agui spawn` automatically drops to `1024x640x16` (no GLX/AT-SPI/dock), runs with `nice -n 10` + `ionice -c 3` so it never starves `t3 serve` or SSH, and chooses a lightweight browser (`webkit` via `badwolf`/`surf`/`epiphany` at ~70–120 MB RAM, or `chrome-lite` single-renderer at ~150 MB RAM instead of ~450 MB full Chrome).
+  - You can also force it manually on any machine:
+    ```bash
+    agui spawn --agent <your-id> --lite --engine webkit --url https://example.com
+    agui spawn --agent <your-id> --lite --engine chrome-lite --url https://example.com
+    agui spawn --agent <your-id> --lite --no-browser   # Pure desktop/app testing (~35 MB RAM)
+    ```
+- **Never run two browsers on a 1 GB VM**:
+  - Do **not** open a separate headless preview browser (e.g. T3 Code's `preview_open`) on the **same** 1 GB host just to view `http://127.0.0.1:7800`. Instead, inspect the desktop via `agui shot <name> -o frame.png` or give the user the direct URL / SSH tunnel to open on their own laptop/phone.
+- **Respect HTTP `507` (`resource_pressure`)**:
+  - If `agui spawn` refuses with `resource_pressure`, stop idle GUIs (`agui stop <name>`) or switch to `--lite --engine webkit` / `--no-browser` instead of retrying blindly.
+
 ## 2. Human-in-the-Loop Login / 2FA / CAPTCHA Handoff
 
 Never loop blindly on login screens, 2FA prompts, OAuth consent, passkeys, or CAPTCHAs:

@@ -34,6 +34,7 @@ from .models import (
     WindowActionRequest,
 )
 from .orchestrator import EventBus, GuiOrchestrator
+from .resources import ResourcePressureError
 from .store import GuiNotFoundError, HumanInterventionRequiredError, LeaseConflictError
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -67,6 +68,15 @@ def _map_error(exc: Exception) -> HTTPException:
                 "reason": exc.reason,
                 "novnc_url": exc.novnc_url,
                 "message": str(exc),
+            },
+        )
+    if isinstance(exc, ResourcePressureError):
+        return HTTPException(
+            status_code=507,
+            detail={
+                "error": "resource_pressure",
+                "message": str(exc),
+                "resources": exc.snapshot,
             },
         )
     if isinstance(exc, ValueError):
@@ -116,7 +126,13 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
             "sessions_total": len(sessions),
             "sessions_active": len(active),
             "cua_driver_installed": bool(cua_bridge.find_cua_driver()),
+            "resources": orch.get_resources(sessions),
         }
+
+    @app.get("/api/resources")
+    def api_resources() -> dict[str, Any]:
+        sessions = orch.list_sessions()
+        return {"resources": orch.get_resources(sessions)}
 
     @app.get("/api/guis")
     def list_guis(
@@ -124,7 +140,10 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
         needs_human: bool = Query(default=False),
     ) -> dict[str, Any]:
         sessions = orch.list_sessions(active_only=active_only, needs_human_only=needs_human)
-        return {"guis": [s.to_public_dict() for s in sessions]}
+        return {
+            "guis": [s.to_public_dict() for s in sessions],
+            "resources": orch.get_resources(sessions),
+        }
 
     @app.post("/api/guis")
     def spawn_gui(req: SpawnRequest) -> dict[str, Any]:
@@ -136,12 +155,18 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
                 height=req.height,
                 from_master=req.from_master,
                 launch_browser=req.launch_browser,
+                browser=req.browser,
+                lite=req.lite,
+                force_low_ram=req.force_low_ram,
                 url=req.url,
                 app=req.app,
                 is_master=req.is_master,
                 ttl_seconds=req.ttl_seconds,
             )
-            return {"gui": session.to_public_dict()}
+            out: dict[str, Any] = {"gui": session.to_public_dict()}
+            if orch._last_spawn_warning:
+                out["resource_warning"] = orch._last_spawn_warning
+            return out
         except Exception as exc:
             raise _map_error(exc)
 
@@ -278,6 +303,7 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
             return orch.open_in_gui(
                 name,
                 url=req.url,
+                browser=req.browser,
                 app=req.app,
                 command=req.command,
                 cwd=req.cwd,

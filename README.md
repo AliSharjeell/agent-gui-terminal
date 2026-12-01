@@ -25,7 +25,7 @@ Watch 6+ agents drive Chrome and desktop apps live, control them inside your ter
 
 Think of `agui` as **tiny invisible computers inside your computer (or a $0 cloud server)** that AI agents can see, click, and type on — while you watch every cursor move live like a Mission Control wall.
 
-- **A $0/month Always-On Cloud AI Computer (`T3 Code` + Oracle Free 1 GB VM + `agui`):** Oracle's Always Free 1 GB AMD VM is easy to claim, costs nothing, and has no monitor — just a black terminal. Add a 2 GB swapfile, install `agui`, and link it to **T3 Code**. Now your AI agents have a 24/7 cloud computer with real Chrome and apps even while your laptop is shut.
+- **A $0/month Always-On Cloud AI Computer (`T3 Code` + Oracle Free 1 GB VM + `agui`):** Oracle's Always Free 1 GB AMD VM is easy to claim, costs nothing, and has no monitor — just a black terminal. Add a 2 GB swapfile, install `agui`, and link it to **T3 Code**. On `<= 2.2 GB` VMs, `agui` automatically switches to **Low-RAM Lite Mode** (`1024×640×16`, `nice`/`ionice` priority, WebKitGTK `badwolf`/`surf` or single-renderer `chrome-lite`, plus live OOM guardrails) so it never starves `t3 serve` or `cloudflared`.
 - **Self-Host Your Own $0 Cloud Browser Fleet (Skip $100/mo Browser APIs):** Put `agui` on a free 24 GB Oracle ARM VM or a $5 VPS over Tailscale and run **20+ isolated, watchable, CDP-ready cloud browsers** instead of paying per-minute for hosted browser sandboxes.
 - **A 6-Agent "Mission Control" Wall — Zero Mouse Stealing:** Don't sit frozen watching one AI hijack your mouse. Spin up 6 mini-desktops side-by-side in the dark zinc grid while you keep gaming or coding: one agent compares flights across 5 sites, one tests your web app, one updates Notion, and another organizes files — every agent locked to its own screen so they never collide.
 - **"Log In Once, Tap 2FA in 3 Seconds, Walk Away":** Sign into your accounts once in `master` and every new agent starts logged in. Hit a passkey, bank OTP, or *"click all the traffic lights"* CAPTCHA? The agent pauses, sends you a live link, you solve it in 3 seconds, click **hand back**, and it finishes the task.
@@ -106,6 +106,7 @@ Help me bring my Chrome logins and saved passwords into `agui`:
 
 - **Easy Mode Terminal TUI (`agui`)**: Type bare `agui` in any terminal to browse live GUIs with arrow keys and press one key to `enter` attach, `v` open web grid, `n` spawn new, `m` open master login, `t` tile windows, `f` toggle fullscreen, `h` hand back to agent, `s` sync cookies, or `x` stop.
 - **macOS-Style Lightweight Mini-OS**: Every mini-GUI runs `1280×800` `Xvfb` + mountain landscape wallpaper (`feh`) + `AguiDark` Openbox traffic-light titlebars (with `×`/`−`/`+` hover glyphs) + `26px` macOS-style top menu bar + centered floating glass dock with custom supersampled macOS squircle icons (Browser, Files, Terminal, Notes, Calculator) + `Adwaita-dark` GTK3 theme — ~25 MB RAM overhead, zero compositor bloat.
+- **Resource-Aware Low-RAM Mode & Lightweight Browsers (`agui stats` / `--lite` / `--engine`)**: Reads live host RAM, swap, CPU load, and per-GUI RSS so agents always see headroom (`agui stats --json` / `gui_resources`). On `<= 2.2 GB` VMs, `agui` auto-switches to `--lite` (`1024×640×16`, no GLX/AT-SPI/dock, `nice -n 10` + `ionice -c 3`), chooses lightweight **WebKitGTK** (`badwolf`/`surf`/`epiphany`, ~70–120 MB RAM) or single-renderer **`chrome-lite`** (~150 MB RAM vs ~450 MB full Chrome), auto-switches the dashboard to low-CPU `mode: snap`, and enforces a `507 resource_pressure` guardrail before swap thrashing can crash the server.
 - **Run & Test Any App Inside the VM (`agui exec` / `agui logs`)**: Agents can start dev servers (`npm run dev`, Vite, Next.js), launch Linux desktop GUI apps (Python Tkinter/PyQt/GTK, Electron, Tauri), or run test suites (`pytest`, Playwright) directly inside any mini-GUI's isolated `DISPLAY` + `D-Bus` environment — with automatic Windows→WSL2 `--cwd` path translation, stdout/stderr capture, log tailing, and automatic cleanup on `agui stop`.
 - **Hyprland-Style Tiling + Instant Fullscreen**: `agui window <name> tile` snaps open windows into zero-overlap master-stack / grid tiles with `10px` gaps so agents never fight overlapping windows; `agui window <name> fullscreen` expands any window to full-bleed `1280×800` when a web app needs the whole screen.
 - **Strict Exclusive Multi-Agent Leasing**: Every GUI tracks `status` (`free` | `busy` | `needs_human`), `lease.agent_id`, and `last_action`. A second agent trying to touch an occupied GUI gets HTTP `409 Conflict` with instructions to spawn a fresh GUI — no two agents can ever share one GUI.
@@ -124,9 +125,12 @@ Each mini-GUI runs pure X11 without a GPU compositor, keeping desktop overhead t
 | Component / Workload | Estimated RAM (RSS) | Notes |
 | :--- | :--- | :--- |
 | **`agui-daemon` (shared)** | ~35–50 MB | Single FastAPI + SSE orchestrator for all GUIs |
-| **Bare Mini-OS Desktop** (`Xvfb` + `Openbox` + `tint2` bar/dock + `x11vnc` + `noVNC`) | ~45–65 MB / GUI | Wallpaper, macOS bar & Papirus dock, AT-SPI bus |
+| **Bare Mini-OS Desktop (Full)** (`1280×800×24`, wallpaper, macOS bar & squircle dock, AT-SPI) | ~45–65 MB / GUI | Default on hosts with `> 2.2 GB` RAM |
+| **Lite Mini-OS Desktop (`--lite`)** (`1024×640×16`, no GLX/AT-SPI/dock, `nice`/`ionice`) | ~28–40 MB / GUI | Auto-enabled on `<= 2.2 GB` VMs (Oracle 1 GB Free Tier) |
+| **Lite + WebKitGTK (`--engine webkit`: `badwolf`/`surf`)** | ~95–155 MB / GUI | ~3× lighter than full Chrome; ideal for 1 GB cloud VMs |
+| **Lite + `chrome-lite` (`--engine chrome-lite`)** | ~175–230 MB / GUI | Single-renderer Chrome + 128 MB V8 cap (keeps CDP & shared logins) |
 | **Mini-OS + Basic Apps** (`terminal`, `files`, `mousepad`, `galculator`) | ~90–140 MB / GUI | Great for non-browser CUA & CLI/file workflows |
-| **Mini-OS + Google Chrome** (1–3 normal tabs) | ~260–420 MB / GUI | Varies with heavy SPAs (Figma, Docs, X, etc.) |
+| **Full Mini-OS + Google Chrome** (1–3 normal tabs) | ~260–420 MB / GUI | Default on laptops/workstations (`>= 4 GB` RAM) |
 | **3 Concurrent Mini-GUIs** (2 Chrome + 1 Apps) | ~0.7–1.0 GB total | Runs effortlessly on an 8–16 GB laptop |
 | **6 Concurrent Mini-GUIs** (3 Chrome + 3 Apps, as in demo GIF) | ~1.3–1.8 GB total | Switch web grid to `mode: snap` for near-zero viewer CPU |
 
@@ -138,9 +142,11 @@ Each mini-GUI runs pure X11 without a GPU compositor, keeping desktop overhead t
 
 ```bash
 agui                                                # Launch Easy Mode interactive TUI
-agui health                                         # Daemon & trycua cua-driver status
+agui health                                         # Daemon, host RAM/CPU & trycua cua-driver status
+agui stats [--json]                                 # Live host RAM, swap, load & per-GUI RSS usage
 agui master                                         # Start/open persistent master login GUI (:100)
-agui spawn --agent codex-1 --from-master            # Spawn isolated pre-logged-in GUI (:101+)
+agui spawn --agent codex-1 --from-master            # Spawn isolated GUI (auto-lite on <=2.2 GB VMs)
+agui spawn --agent oci-1 --lite --engine webkit     # Ultra-light 1 GB VM mode (WebKitGTK ~100 MB)
 agui ls [--active] [--json]                         # List all or actively used mini-GUIs
 agui view [--pop]                                   # Open minimal dark-zinc live web dashboard
 agui attach <name> [--sixel]                        # Control live directly inside your terminal
@@ -169,7 +175,7 @@ agui skill / agui docs                              # Built-in agent operating m
 
 ## MCP Server Configuration (`agui-mcp`)
 
-Register `agui mcp` as a `stdio` MCP server in Antigravity, Codex, Claude Code, or Cursor (19 tools including `gui_exec`, `gui_logs`, `gui_window`, `gui_cua_tool`, `gui_need_human`, `gui_get_skill`):
+Register `agui mcp` as a `stdio` MCP server in Antigravity, Codex, Claude Code, or Cursor (20 tools including `gui_resources`, `gui_exec`, `gui_logs`, `gui_window`, `gui_cua_tool`, `gui_need_human`, `gui_get_skill`):
 
 ```json
 {

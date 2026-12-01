@@ -43,15 +43,52 @@ def find_browser_binary() -> str | None:
     return None
 
 
+def find_lightweight_browser(engine: str) -> tuple[str | None, str]:
+    """Locate a browser binary for the requested engine ('webkit', 'netsurf', 'chrome', 'chrome-lite')."""
+    if engine == "webkit":
+        for cand in ("badwolf", "surf", "epiphany-browser", "epiphany", "luakit", "falkon", "midori"):
+            found = shutil.which(cand)
+            if found:
+                return found, cand
+        return None, "webkit"
+    if engine == "netsurf":
+        for cand in ("netsurf-gtk", "netsurf", "dillo"):
+            found = shutil.which(cand)
+            if found:
+                return found, cand
+        return None, "netsurf"
+    chrome = find_browser_binary()
+    return chrome, ("chrome-lite" if engine == "chrome-lite" else "chrome")
+
+
+def _wrap_low_priority(cmd: list[str], *, low_priority: bool) -> list[str]:
+    """Run GUI processes at lower CPU/IO priority on constrained hosts so they never starve t3/SSH."""
+    if not low_priority or os.name != "posix":
+        return cmd
+    prefix: list[str] = []
+    if shutil.which("ionice"):
+        prefix.extend(["ionice", "-c", "3"])
+    if shutil.which("nice"):
+        prefix.extend(["nice", "-n", "10"])
+    return prefix + cmd
+
+
 def _open_log(session_name: str, proc_name: str):
     log_path = get_logs_dir() / f"{session_name}_{proc_name}.log"
     return open(log_path, "ab")
 
 
-def _spawn_bg(cmd: list[str], env: dict[str, str], session_name: str, proc_name: str) -> int:
+def _spawn_bg(
+    cmd: list[str],
+    env: dict[str, str],
+    session_name: str,
+    proc_name: str,
+    *,
+    low_priority: bool = False,
+) -> int:
     log_fh = _open_log(session_name, proc_name)
     proc = subprocess.Popen(
-        cmd,
+        _wrap_low_priority(cmd, low_priority=low_priority),
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=log_fh,
@@ -228,8 +265,14 @@ def start_virtual_desktop(
     novnc_port: int,
     profile_dir: str = "",
     cdp_port: int = 9220,
+    lite: bool = False,
 ) -> tuple[dict[str, int], str | None]:
-    """Start Xvfb, per-display D-Bus/AT-SPI, mountain wallpaper, AguiDark Openbox, macOS bar & dock, x11vnc, and noVNC."""
+    """Start Xvfb, per-display D-Bus/AT-SPI, Openbox, bar/dock, x11vnc, and noVNC.
+
+    When `lite=True` (auto-enabled on <=2.2 GB RAM hosts), uses 16-bit Xvfb without GLX,
+    skips AT-SPI/wallpaper/dock overhead, throttles VNC polling, and applies nice/ionice
+    so GUI workloads never starve host services like t3-serve or SSH.
+    """
     display = f":{display_num}"
     pids: dict[str, int] = {}
 
@@ -243,20 +286,21 @@ def start_virtual_desktop(
 
     base_env = _x11_env(display)
 
-    # 1. Start Xvfb
+    # 1. Start Xvfb (16-bit without GLX in lite mode cuts framebuffer RAM & VNC traffic ~40%)
+    depth = 16 if lite else DEFAULT_DEPTH
     xvfb_cmd = [
         "Xvfb",
         display,
         "-screen",
         "0",
-        f"{width}x{height}x{DEFAULT_DEPTH}",
+        f"{width}x{height}x{depth}",
         "-ac",
-        "+extension",
-        "GLX",
         "+render",
         "-noreset",
     ]
-    pids["xvfb"] = _spawn_bg(xvfb_cmd, base_env, session_name, "xvfb")
+    if not lite:
+        xvfb_cmd.extend(["+extension", "GLX"])
+    pids["xvfb"] = _spawn_bg(xvfb_cmd, base_env, session_name, "xvfb", low_priority=lite)
 
     # Wait for X11 socket (filesystem OR abstract socket on WSLg) to come up
     deadline = time.time() + 6.0
@@ -267,7 +311,7 @@ def start_virtual_desktop(
             raise RuntimeError(f"Xvfb failed to start on {display}")
         time.sleep(0.05)
 
-    # 2. Start isolated per-display D-Bus session so AT-SPI / trycua cua-driver works per GUI
+    # 2. Start isolated per-display D-Bus session (skip heavy AT-SPI bus in lite mode)
     dbus_address: str | None = None
     if shutil.which("dbus-daemon"):
         try:
@@ -280,24 +324,24 @@ def start_virtual_desktop(
                 dbus_address = out[0].strip()
                 pids["dbus"] = int(out[1].strip())
                 base_env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
-                base_env["GTK_MODULES"] = "gail:atk-bridge"
-                base_env["NO_AT_BRIDGE"] = "0"
-                # Kick off AT-SPI accessibility bus if installed
-                atspi_launcher = Path("/usr/libexec/at-spi-bus-launcher")
-                if atspi_launcher.exists():
-                    pids["atspi"] = _spawn_bg(
-                        [str(atspi_launcher), "--launch-immediately"],
-                        base_env,
-                        session_name,
-                        "atspi",
-                    )
+                if not lite:
+                    base_env["GTK_MODULES"] = "gail:atk-bridge"
+                    base_env["NO_AT_BRIDGE"] = "0"
+                    atspi_launcher = Path("/usr/libexec/at-spi-bus-launcher")
+                    if atspi_launcher.exists():
+                        pids["atspi"] = _spawn_bg(
+                            [str(atspi_launcher), "--launch-immediately"],
+                            base_env,
+                            session_name,
+                            "atspi",
+                        )
         except Exception:
             pass
 
-    # 3. Apply dark GTK config + mountain landscape wallpaper (falls back to dark zinc solid)
+    # 3. Apply dark GTK config + background (solid dark zinc in lite mode; mountain wallpaper otherwise)
     desktop_theme.ensure_gtk_dark_theme()
     wallpaper = desktop_theme.get_wallpaper_path()
-    if shutil.which("feh") and wallpaper.exists():
+    if (not lite) and shutil.which("feh") and wallpaper.exists():
         subprocess.run(
             ["feh", "--no-fehbg", "--bg-fill", str(wallpaper)],
             env=base_env,
@@ -314,7 +358,7 @@ def start_virtual_desktop(
             check=False,
         )
 
-    # 4. Start Openbox window manager (~15 MB RAM, AguiDark macOS-inspired theme + dock margins)
+    # 4. Start Openbox window manager (~12-15 MB RAM, AguiDark macOS-inspired theme)
     if shutil.which("openbox"):
         rc_path = desktop_theme.ensure_openbox_rc()
         pids["openbox"] = _spawn_bg(
@@ -322,10 +366,11 @@ def start_virtual_desktop(
             base_env,
             session_name,
             "openbox",
+            low_priority=lite,
         )
         time.sleep(0.2)
 
-    # 4b. Start macOS-style top menu bar and floating centered bottom app dock (tint2)
+    # 4b. Start macOS-style top menu bar (and floating bottom dock when not in lite mode)
     if shutil.which("tint2"):
         topbar_rc, dock_rc = desktop_theme.write_session_dock_and_bar(
             session_name=session_name,
@@ -335,11 +380,12 @@ def start_virtual_desktop(
             width=width,
             height=height,
         )
-        pids["topbar"] = _spawn_bg(["tint2", "-c", str(topbar_rc)], base_env, session_name, "topbar")
-        pids["dock"] = _spawn_bg(["tint2", "-c", str(dock_rc)], base_env, session_name, "dock")
+        pids["topbar"] = _spawn_bg(["tint2", "-c", str(topbar_rc)], base_env, session_name, "topbar", low_priority=lite)
+        if not lite:
+            pids["dock"] = _spawn_bg(["tint2", "-c", str(dock_rc)], base_env, session_name, "dock")
         time.sleep(0.2)
 
-    # 5. Start x11vnc (localhost-only, lightweight, real cursor visible) and wait for port
+    # 5. Start x11vnc (localhost-only, throttled poll interval in lite mode to protect 1/8 OCPU VMs)
     if shutil.which("x11vnc"):
         vnc_cmd = [
             "x11vnc",
@@ -357,7 +403,9 @@ def start_virtual_desktop(
             "arrow",
             "-quiet",
         ]
-        pids["x11vnc"] = _spawn_bg(vnc_cmd, base_env, session_name, "x11vnc")
+        if lite:
+            vnc_cmd.extend(["-wait", "60", "-defer", "60"])
+        pids["x11vnc"] = _spawn_bg(vnc_cmd, base_env, session_name, "x11vnc", low_priority=lite)
         _wait_for_port("127.0.0.1", vnc_port, timeout=4.0)
 
     # 6. Start websockify + noVNC for browser live view and wait until TCP port accepts connections
@@ -368,7 +416,7 @@ def start_virtual_desktop(
             f"127.0.0.1:{novnc_port}",
             f"127.0.0.1:{vnc_port}",
         ]
-        pids["novnc"] = _spawn_bg(novnc_cmd, base_env, session_name, "novnc")
+        pids["novnc"] = _spawn_bg(novnc_cmd, base_env, session_name, "novnc", low_priority=lite)
         _wait_for_port("127.0.0.1", novnc_port, timeout=4.0)
 
     return pids, dbus_address
@@ -384,14 +432,52 @@ def launch_browser(
     width: int,
     height: int,
     url: str | None = None,
+    engine: str = "chrome",
+    lite: bool = False,
 ) -> int:
-    """Launch Chrome/Chromium inside the virtual display with --password-store=basic for shared auth."""
+    """Launch a browser inside the virtual display.
+
+    Supports:
+      - 'webkit': ultra-light WebKitGTK browser (badwolf, surf, epiphany, luakit, falkon, midori — ~70-130 MB RAM)
+      - 'netsurf': ultra-minimal NetSurf/Dillo (~15-25 MB RAM)
+      - 'chrome-lite': single-renderer low-RAM tuned Chrome/Chromium (~140-190 MB RAM, keeps CDP + shared logins)
+      - 'chrome': full Chrome/Chromium with CDP & --password-store=basic
+    """
+    env = _x11_env(display, dbus_address)
+    target_url = url or "about:blank"
+
+    # Try lightweight non-Chromium browsers first if requested
+    if engine in ("webkit", "netsurf"):
+        bin_path, bin_name = find_lightweight_browser(engine)
+        if bin_path:
+            Path(profile_dir).mkdir(parents=True, exist_ok=True)
+            env["XDG_CONFIG_HOME"] = str(Path(profile_dir) / "xdg_config")
+            env["XDG_DATA_HOME"] = str(Path(profile_dir) / "xdg_data")
+            env["XDG_CACHE_HOME"] = str(Path(profile_dir) / "xdg_cache")
+            # Avoid WebKitGTK GPU/EGL crashes inside Xvfb
+            env["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
+            env["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
+
+            if bin_name == "surf":
+                cookie_file = str(Path(profile_dir) / "cookies.txt")
+                cmd = [bin_path, "-c", cookie_file, target_url if target_url != "about:blank" else "https://example.com"]
+            elif bin_name in ("epiphany-browser", "epiphany"):
+                cmd = [bin_path, f"--profile={profile_dir}", target_url]
+            elif bin_name == "falkon":
+                cmd = [bin_path, "--profile", session_name, target_url]
+            else:
+                cmd = [bin_path, target_url if target_url != "about:blank" else "https://example.com"]
+            return _spawn_bg(cmd, env, session_name, "browser", low_priority=True)
+        # Graceful fallback to chrome-lite if requested lightweight browser isn't installed
+        engine = "chrome-lite"
+
     browser_bin = find_browser_binary()
     if not browser_bin:
-        raise RuntimeError("No Chromium/Chrome binary found. Run 'agui setup' first.")
+        raise RuntimeError(
+            "No browser binary found (checked badwolf/surf/epiphany/chrome/chromium). Run 'agui setup' first."
+        )
 
-    env = _x11_env(display, dbus_address)
-
+    use_chrome_lite = lite or engine == "chrome-lite"
     cmd = [
         browser_bin,
         f"--user-data-dir={profile_dir}",
@@ -404,17 +490,38 @@ def launch_browser(
         "--disable-dev-shm-usage",
         "--disable-gpu",
         "--disable-software-rasterizer",
-        "--force-renderer-accessibility",
         f"--remote-debugging-port={cdp_port}",
         "--remote-debugging-address=127.0.0.1",
         f"--window-size={width},{height}",
         "--window-position=0,0",
         "--start-maximized",
     ]
+    if use_chrome_lite:
+        cmd.extend(
+            [
+                "--renderer-process-limit=1",
+                "--process-per-site",
+                "--js-flags=--max-old-space-size=128",
+                "--disk-cache-size=16777216",
+                "--media-cache-size=8388608",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-component-update",
+                "--disable-default-apps",
+                "--disable-translate",
+                "--metrics-recording-only",
+                "--no-pings",
+                "--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,ProcessPerSiteUpToMainFrameThreshold",
+            ]
+        )
+    else:
+        cmd.append("--force-renderer-accessibility")
+
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         cmd.append("--no-sandbox")
-    cmd.append(url or "about:blank")
-    return _spawn_bg(cmd, env, session_name, "browser")
+    cmd.append(target_url)
+    return _spawn_bg(cmd, env, session_name, "browser", low_priority=use_chrome_lite)
 
 
 def _resolve_cwd(cwd: str | None) -> str | None:
