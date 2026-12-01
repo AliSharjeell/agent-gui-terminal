@@ -82,15 +82,13 @@ def _ensure_daemon() -> None:
             "exit $r.ReturnValue\n"
         )
         encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-            subprocess, "CREATE_NO_WINDOW", 0
-        )
+        no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         res = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
+            creationflags=no_window,
             check=False,
             timeout=20,
         )
@@ -100,7 +98,7 @@ def _ensure_daemon() -> None:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=creationflags,
+                creationflags=no_window,
             )
     elif sys_name == "linux":
         log_dir = Path.home() / ".agent-gui-terminal" / "logs"
