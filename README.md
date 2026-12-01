@@ -30,43 +30,58 @@ Think of `agui` as **tiny invisible computers inside your computer (or a $0 clou
 
 ---
 
-## Single-Line Installation
+## Install & Drive With Your AI Agent
 
-### Windows (PowerShell / Windows Terminal + WSL2 Ubuntu)
-```powershell
-irm https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.ps1 | iex
+No manual setup commands to hunt down — just paste this prompt into **Antigravity (`agy`)**, **Codex**, **Claude Code**, or **Cursor**. Your agent will automatically detect whether you're on **Windows (WSL2)**, **macOS**, or **Linux**, install `agui` + its built-in skill, and start driving mini-GUIs for you:
+
+```text
+Install and use `agent-gui-terminal` (`agui`) to control isolated virtual desktop mini-GUIs:
+
+1. Check if `agui` is already installed (`agui health`). If not, detect my operating system and install it automatically:
+   - Windows (PowerShell + WSL2 Ubuntu): run `irm https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.ps1 | iex` (or clone `https://github.com/AliSharjeell/agent-gui-terminal` and run `.\install.ps1`). If `agui` is not yet in the current shell PATH, invoke `$HOME\.agent-gui-terminal\win-venv\Scripts\agui.exe` directly or refresh PATH.
+   - macOS (with Docker / OrbStack / Colima): run `curl -fsSL https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.sh | bash` (ensuring `~/.local/bin` is on PATH).
+   - Native Linux (Ubuntu/Debian/Fedora/Arch): run `curl -fsSL https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.sh | bash` (ensuring `~/.local/bin` is on PATH).
+2. Read the built-in agent operating skill first by running: `agui skill`
+3. Always pass a unique `--agent <your-agent-id>` on every command.
+4. Run `agui ls --json` before acting. Never touch a GUI owned by another agent — if occupied, spawn your own isolated GUI with `agui spawn --agent <your-agent-id> --from-master --json`, and immediately share the live viewer links (`http://127.0.0.1:7800`, direct noVNC URL, and `agui attach <name>`) with me.
+5. Use `agui shot`, `agui state`, `agui cua <name> <tool>` (trycua cua-driver), `agui window <name> tile|fullscreen`, `agui click`, `agui type`, `agui open`, or attach Playwright/browser-use to the GUI's `cdp_url`.
+6. If any app or website requires login, 2FA, passkey, or CAPTCHA, immediately run `agui need-human <name> --agent <your-agent-id> --reason "Please complete <step>"` and send me the live viewer link so I can handle it and hand control back.
+7. When done, run `agui release <name> --agent <your-agent-id>` or `agui stop <name> --agent <your-agent-id>`.
 ```
 
-### Native Linux & macOS (Terminal)
-```bash
-curl -fsSL https://raw.githubusercontent.com/AliSharjeell/agent-gui-terminal/main/install.sh | bash
-```
+Once installed, you can also type bare **`agui`** in any terminal for the interactive **Easy Mode Control Center** (↑/↓ arrows + single-key actions — no flags to memorize).
 
-Once installed, just type **`agui`** in any terminal for the interactive **Easy Mode Control Center** (↑/↓ arrows + single-key actions — no flags to memorize!).
-
-| Platform | Runtime Backend |
+| Platform | Runtime Backend (Auto-Configured by Installer) |
 | :--- | :--- |
-| **Windows 10/11** | Native Windows Terminal `agui` CLI + auto-managed WSL2 Ubuntu `Xvfb`/Openbox/noVNC/`cua-driver` daemon |
+| **Windows 10/11** | Native Windows Terminal `agui` CLI + auto-managed persistent WSL2 Ubuntu `Xvfb`/Openbox/noVNC/`cua-driver` daemon |
 | **Native Linux** | Direct host `Xvfb` + `AguiDark` Openbox + macOS bar & Papirus dock (`tint2`) + `noVNC` + Chrome + `trycua` `cua-driver` |
 | **macOS** | Native macOS `agui` CLI + lightweight multi-arch Ubuntu runtime container (`docker/Dockerfile`, OrbStack / Colima / Docker) + native `cua-driver` |
 
 ---
 
-## Agent Prompt to Install & Drive
+## Bring Your Chrome Logins & Saved Passwords (Easy Guide via Agent)
 
-Paste this directly into **Antigravity (agy)**, **Codex**, **Claude Code**, or **Cursor**:
+Want every mini-GUI agent to already be logged into your sites (GitHub, Gmail, Reddit, Notion, X) or have your saved Chrome passwords ready — **without** risking your main personal browser?
+
+Just paste this into your AI agent:
 
 ```text
-Install and use `agent-gui-terminal` (`agui`) to control isolated virtual desktop mini-GUIs:
-
-1. If `agui` is not installed yet, clone `https://github.com/AliSharjeell/agent-gui-terminal` and run the platform installer (`install.ps1` on Windows or `install.sh` on Linux/macOS).
-2. Read the built-in agent skill first by running: `agui skill`
-3. Always pass a unique `--agent <your-agent-id>` on every command.
-4. Run `agui ls --json` before acting. Never touch a GUI owned by another agent — if occupied, spawn your own isolated GUI with `agui spawn --agent <your-agent-id> --from-master --json`.
-5. Use `agui shot`, `agui state`, `agui cua <name> <tool>` (trycua cua-driver), `agui window <name> tile|fullscreen`, `agui click`, `agui type`, `agui open`, or attach Playwright/browser-use to the GUI's `cdp_url`.
-6. If any app or website requires login, 2FA, passkey, or CAPTCHA, immediately run `agui need-human <name> --agent <your-agent-id> --reason "Please log into <app>"` and return the live viewer link to the user so they can sign in and hand it back.
-7. When done, run `agui release <name> --agent <your-agent-id>` or `agui stop <name> --agent <your-agent-id>`.
+Help me bring my Chrome logins and saved passwords into `agui`:
+1. Start the persistent `master` desktop with `agui master --no-open --json` and give me the live browser link (http://127.0.0.1:6080 or http://127.0.0.1:7800).
+2. Ask me which option I prefer:
+   - Option A (Easiest — Chrome Sync): Open `master`, sign into my Google account in Chrome with Sync turned on (or log into just the specific sites I want agents to share).
+   - Option B (Saved Passwords CSV without Google Sync): Open `chrome://password-manager/settings` inside `master` so I can import the CSV exported from my main Chrome, then remind me to delete the CSV file afterward.
+   - Option C (Log in as I go): Skip pre-login — whenever an agent hits a login screen, it calls `agui need-human`, I sign in once, click `hand back`, and the agent runs `agui sync-back <gui-name>` so all future mini-GUIs inherit that session automatically.
+3. Once I confirm I'm done, verify that a fresh worker spawned with `agui spawn --agent test --from-master` inherits the session cleanly, then stop the test worker.
 ```
+
+### How It Works Under the Hood (3 Simple Options)
+
+1. **Sign In Once in `master` (Fastest — 30 seconds):** Run `agui master` (or click `+ master` in `http://127.0.0.1:7800`). Sign into Google Chrome Sync (pulls your saved passwords, bookmarks, and extensions automatically) **or** just log into the specific accounts you want agents to share. Every new mini-GUI spawned with `--from-master` fast-clones your auth cookies, Local Storage, and IndexedDB in <1s with zero Chrome profile-lock conflicts.
+2. **Import Saved Passwords CSV (No Google Sync Needed):** In your regular desktop Chrome, open `chrome://password-manager/settings` → **Export passwords** to a `.csv` file. Open `chrome://password-manager/settings` inside `agui master` → **Import passwords**, then delete the temporary `.csv`.
+3. **Log In On Demand & Sync Back:** Let agents browse normally — when a site asks for login or 2FA, the agent pauses with `agui need-human`. You log in once in the live viewer, click **hand back**, and run `agui sync-back <name>` to copy those fresh cookies into `master` for every future agent.
+
+> **Why not just copy your raw Windows/macOS Chrome folder?** Windows (DPAPI) and macOS (Keychain) encrypt Chrome cookies and passwords with OS-specific hardware keys, so raw copied files cannot decrypt inside Linux. Using `agui master` (which uses `--password-store=basic` inside your isolated Linux environment) keeps your sessions portable across all mini-GUIs while keeping your personal banking and daily browser completely separated from AI agents.
 
 ---
 
