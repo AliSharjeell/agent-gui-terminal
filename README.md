@@ -11,6 +11,12 @@ Watch 6+ agents drive Chrome and desktop apps live, control them inside your ter
   <sub>Live 3×2 multi-agent grid: 6 isolated mini-GUIs running Chrome, Mousepad, Galculator, Files, Terminal, and a human-in-the-loop GitHub login with smooth low-CPU cursor glide &amp; click-ripple overlays</sub>
 </p>
 
+<p align="center">
+  <img src="assets/four-agents-hd.png" width="100%" alt="HD 2x2 screenshot of 4 agui mini-OS desktops performing distinct tasks concurrently" />
+  <br/>
+  <sub>HD 2×2 showcase: <code>web-research</code> (Chrome on Hacker News), <code>app-dev-qa</code> (live local web app + <code>pytest -v</code> side-by-side via <code>agui exec</code>), <code>desktop-cua</code> (Hyprland-tiled Files, Notes &amp; Calculator with macOS squircle dock), and <code>github-auth</code> (human-in-the-loop 2FA handoff)</sub>
+</p>
+
 > **Driver-only by design:** No LLM runs inside any GUI. External agents (Antigravity, Codex, Claude Code, Cursor, or custom CUA loops) drive the desktops via `agui` CLI, REST API, `agui-mcp`, Chrome CDP, or `trycua` `cua-driver`.
 
 ---

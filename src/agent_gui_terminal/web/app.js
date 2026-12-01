@@ -10,9 +10,15 @@
 
   const urlParams = new URLSearchParams(window.location.search);
   const initialMode = urlParams.get("mode") === "snap" ? "snap" : "vnc";
+  const isHdSnap = urlParams.get("hd") === "1";
   const initialFilter = ["all", "active", "human"].includes(urlParams.get("filter"))
     ? urlParams.get("filter")
     : "all";
+
+  function snapSrc(name) {
+    const q = isHdSnap ? "fmt=png" : "fmt=jpg&max_width=768&quality=70";
+    return `/api/guis/${encodeURIComponent(name)}/screenshot?${q}&t=${Date.now()}`;
+  }
 
   const state = {
     guis: new Map(),
@@ -107,7 +113,7 @@
     } else {
       const img = document.createElement("img");
       img.className = "live-shot";
-      img.src = `/api/guis/${encodeURIComponent(gui.name)}/screenshot?fmt=jpg&max_width=768&quality=70&t=${Date.now()}`;
+      img.src = snapSrc(gui.name);
       img.addEventListener("click", () => openModal(gui.name));
       slot.appendChild(img);
     }
@@ -229,7 +235,7 @@
         const img = tile.querySelector("img.live-shot");
         if (img) {
           const name = tile.dataset.name;
-          img.src = `/api/guis/${encodeURIComponent(name)}/screenshot?fmt=jpg&max_width=768&quality=70&t=${Date.now()}`;
+          img.src = snapSrc(name);
         }
       }
     }, 900);
