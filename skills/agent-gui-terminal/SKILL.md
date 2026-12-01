@@ -82,7 +82,32 @@ agui window <name> right --title "Terminal" --agent <your-id>
 agui window <name> focus --title "Mousepad" --agent <your-id>
 ```
 
-## 5. Basic Desktop Apps for Testing
+## 5. Running & Testing Apps Inside a Mini-GUI (`agui exec` / `agui logs`)
+
+Agents can build, run, and visually test **any** web app or Linux desktop app (Electron, Python Tkinter/PyQt/GTK, Vite/Next.js dev servers, Tauri, SDL, etc.) directly inside a mini-GUI's isolated `DISPLAY` + `D-Bus` environment:
+
+```bash
+# Run a synchronous command or test suite inside the mini-GUI (returns stdout/stderr/exit_code):
+agui exec <name> "pytest -q" --cwd /path/to/repo --agent <your-id>
+
+# On Windows (WSL2), Windows paths like C:\AppsNew\my-app auto-translate to /mnt/c/AppsNew/my-app!
+agui exec <name> "npm run dev -- --port 5173" --cwd "C:\AppsNew\my-app" --bg --agent <your-id>
+
+# Launch a GUI desktop app in the background so it appears on the virtual screen:
+agui exec <name> "python3 app.py" --cwd "C:\AppsNew\my-desktop-app" --bg --agent <your-id>
+
+# Open your running dev server in Chrome inside the same mini-GUI and inspect visually:
+agui open <name> --url http://127.0.0.1:5173 --agent <your-id>
+agui shot <name> -o app-check.png
+
+# Tail stdout/stderr logs of any background app or dev server:
+agui logs <name>
+agui logs <name> --proc exec_npm --lines 100
+```
+
+> **Tip:** All background processes started via `agui exec --bg` are tracked by the mini-GUI and automatically cleaned up when `agui stop <name>` runs.
+
+## 6. Basic Built-In Desktop Apps
 
 ```bash
 agui open <name> --app files --agent <your-id>       # Dark file manager (pcmanfm)
@@ -91,7 +116,19 @@ agui open <name> --app mousepad --agent <your-id>    # Dark notes/text editor
 agui open <name> --app galculator --agent <your-id>  # Dark calculator
 ```
 
-## 6. Self-Help Inside CLI
+## 7. Updating `agent-gui-terminal` to the Latest GitHub Commit
+
+Whenever the user asks you to update `agent-gui-terminal` (or `agui`), run:
+
+```bash
+agui update --json
+```
+
+This automatically pulls the latest commit from `origin/main` via fast-forward, refreshes both host and WSL2 Python packages, re-syncs `SKILL.md` into all detected agent skill directories, and restarts `agui-daemon` cleanly while keeping active mini-GUIs running.
+- If OS/system dependencies also changed, run `agui update --setup`.
+- Report the old commit, new commit, and commit list back to the user.
+
+## 8. Self-Help Inside CLI
 
 If you forget any flag or rule at runtime:
 ```bash

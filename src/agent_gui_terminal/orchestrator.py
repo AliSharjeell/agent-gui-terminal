@@ -461,6 +461,7 @@ class GuiOrchestrator:
         url: str | None = None,
         app: str | None = None,
         command: str | None = None,
+        cwd: str | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         label = url or app or command or "open"
@@ -490,12 +491,79 @@ class GuiOrchestrator:
             dbus_address=session.dbus_address,
             app=app,
             command=command,
+            cwd=cwd,
         )
         session.pids[f"app_{app_label}_{pid}"] = pid
         session.active_app = app_label
         self.store.save(session)
         self.events.publish("session_updated", {"session": session.to_public_dict()})
         return {"ok": True, "name": name, "opened": app_label, "pid": pid}
+
+    def exec_command(
+        self,
+        name: str,
+        command: str,
+        *,
+        cwd: str | None = None,
+        background: bool = False,
+        timeout: float = 60.0,
+        env: dict[str, str] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        preview = command.strip().replace("\n", " ")[:40]
+        session = self.store.assert_and_touch_lease(name, agent_id, f"exec({preview})")
+        if self.dry_run:
+            if background:
+                return {
+                    "ok": True,
+                    "name": name,
+                    "background": True,
+                    "pid": 99999,
+                    "alive": True,
+                    "display": session.display,
+                    "cwd": cwd or "/tmp",
+                    "log_name": "exec_dry_run",
+                    "log_path": "/tmp/exec_dry_run.log",
+                    "initial_output": "",
+                    "dry_run": True,
+                }
+            return {
+                "ok": True,
+                "name": name,
+                "background": False,
+                "exit_code": 0,
+                "timed_out": False,
+                "duration_ms": 1,
+                "display": session.display,
+                "cwd": cwd or "/tmp",
+                "stdout": f"dry_run: {command}\n",
+                "stderr": "",
+                "truncated": False,
+                "dry_run": True,
+            }
+
+        res = display_mgr.exec_in_display(
+            session_name=session.name,
+            display=session.display,
+            dbus_address=session.dbus_address,
+            command=command,
+            cwd=cwd,
+            background=background,
+            timeout=timeout,
+            env_extra=env,
+        )
+        if background and res.get("pid"):
+            session.pids[f"exec_{res['pid']}"] = int(res["pid"])
+            session.active_app = preview
+            self.store.save(session)
+            self.events.publish("session_updated", {"session": session.to_public_dict()})
+        return {"name": name, **res}
+
+    def get_logs(self, name: str, *, proc: str | None = None, lines: int = 80) -> dict[str, Any]:
+        session = self.store.get(name)
+        if self.dry_run:
+            return {"session": session.name, "proc": proc, "available": [], "content": "", "dry_run": True}
+        return display_mgr.read_session_logs(session.name, proc=proc, lines=lines)
 
     def screenshot(
         self,

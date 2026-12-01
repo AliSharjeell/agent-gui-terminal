@@ -44,10 +44,21 @@ Install and use `agent-gui-terminal` (`agui`) to control isolated virtual deskto
 2. Read the built-in agent operating skill first by running: `agui skill`
 3. Always pass a unique `--agent <your-agent-id>` on every command.
 4. Run `agui ls --json` before acting. Never touch a GUI owned by another agent — if occupied, spawn your own isolated GUI with `agui spawn --agent <your-agent-id> --from-master --json`, and immediately share the live viewer links (`http://127.0.0.1:7800`, direct noVNC URL, and `agui attach <name>`) with me.
-5. Use `agui shot`, `agui state`, `agui cua <name> <tool>` (trycua cua-driver), `agui window <name> tile|fullscreen`, `agui click`, `agui type`, `agui open`, or attach Playwright/browser-use to the GUI's `cdp_url`.
+5. Use `agui shot`, `agui state`, `agui cua <name> <tool>` (trycua cua-driver), `agui window <name> tile|fullscreen`, `agui exec <name> "<cmd>" [--cwd <dir>] [--bg]` + `agui logs <name>` (to run & test apps inside the VM), `agui click`, `agui type`, `agui open`, or attach Playwright/browser-use to the GUI's `cdp_url`.
 6. If any app or website requires login, 2FA, passkey, or CAPTCHA, immediately run `agui need-human <name> --agent <your-agent-id> --reason "Please complete <step>"` and send me the live viewer link so I can handle it and hand control back.
 7. When done, run `agui release <name> --agent <your-agent-id>` or `agui stop <name> --agent <your-agent-id>`.
+8. Whenever I ask you to update `agent-gui-terminal` (or `agui`), run `agui update --json` to pull the latest GitHub commit, refresh packages & skills, and restart the daemon cleanly.
 ```
+
+### Stay Up to Date With One Prompt
+
+Because `agui update` is built right into the CLI and `SKILL.md`, you never have to re-run installers manually. Just tell your AI agent:
+
+```text
+Update agent-gui-terminal to the latest GitHub commit using `agui update` and tell me what changed.
+```
+
+Or run `agui update` directly in your terminal (`agui update --setup` if you also want to refresh system/WSL2 packages).
 
 Once installed, you can also type bare **`agui`** in any terminal for the interactive **Easy Mode Control Center** (↑/↓ arrows + single-key actions — no flags to memorize).
 
@@ -88,7 +99,8 @@ Help me bring my Chrome logins and saved passwords into `agui`:
 ## Key Features
 
 - **Easy Mode Terminal TUI (`agui`)**: Type bare `agui` in any terminal to browse live GUIs with arrow keys and press one key to `enter` attach, `v` open web grid, `n` spawn new, `m` open master login, `t` tile windows, `f` toggle fullscreen, `h` hand back to agent, `s` sync cookies, or `x` stop.
-- **macOS-Style Lightweight Mini-OS**: Every mini-GUI runs `1280×800` `Xvfb` + mountain landscape wallpaper (`feh`) + `AguiDark` Openbox traffic-light titlebars + `26px` macOS-style top menu bar + centered floating `Papirus-Dark` app dock (Browser, Files, Terminal, Notes, Calculator) + `Adwaita-dark` GTK3 theme — ~25 MB RAM overhead, zero compositor bloat.
+- **macOS-Style Lightweight Mini-OS**: Every mini-GUI runs `1280×800` `Xvfb` + mountain landscape wallpaper (`feh`) + `AguiDark` Openbox traffic-light titlebars (with `×`/`−`/`+` hover glyphs) + `26px` macOS-style top menu bar + centered floating glass dock with custom supersampled macOS squircle icons (Browser, Files, Terminal, Notes, Calculator) + `Adwaita-dark` GTK3 theme — ~25 MB RAM overhead, zero compositor bloat.
+- **Run & Test Any App Inside the VM (`agui exec` / `agui logs`)**: Agents can start dev servers (`npm run dev`, Vite, Next.js), launch Linux desktop GUI apps (Python Tkinter/PyQt/GTK, Electron, Tauri), or run test suites (`pytest`, Playwright) directly inside any mini-GUI's isolated `DISPLAY` + `D-Bus` environment — with automatic Windows→WSL2 `--cwd` path translation, stdout/stderr capture, log tailing, and automatic cleanup on `agui stop`.
 - **Hyprland-Style Tiling + Instant Fullscreen**: `agui window <name> tile` snaps open windows into zero-overlap master-stack / grid tiles with `10px` gaps so agents never fight overlapping windows; `agui window <name> fullscreen` expands any window to full-bleed `1280×800` when a web app needs the whole screen.
 - **Strict Exclusive Multi-Agent Leasing**: Every GUI tracks `status` (`free` | `busy` | `needs_human`), `lease.agent_id`, and `last_action`. A second agent trying to touch an occupied GUI gets HTTP `409 Conflict` with instructions to spawn a fresh GUI — no two agents can ever share one GUI.
 - **Minimal Dark Zinc Live Grid + Low-CPU Cursor Animations**: `http://127.0.0.1:7800` shows all active GUIs in pure `#09090b` dark zinc with `all` / `active` / `human` filters, live interactive `noVNC` or low-CPU `mode: snap`, and GPU-composited CSS cursor glide + click-ripple rings over SSE.
@@ -130,6 +142,9 @@ agui window <name> tile -a codex-1                  # Hyprland-style master-stac
 agui window <name> fullscreen -a codex-1            # Full-bleed 1280x800 fullscreen toggle
 agui open <name> --url https://github.com -a codex-1
 agui open <name> --app files -a codex-1             # Built-in apps: files, terminal, mousepad, galculator
+agui exec <name> "npm run dev" --cwd C:\my-app --bg -a codex-1  # Run/test web or GUI apps inside VM
+agui exec <name> "pytest -q" --cwd C:\my-app -a codex-1         # Run commands & capture stdout/stderr
+agui logs <name> [--proc exec_npm]                  # Tail stdout/stderr of VM apps & servers
 agui shot <name> -o frame.png                       # Capture 1280x800 PNG screenshot
 agui click <name> 640 400 -a codex-1                # Smooth cursor glide + click
 agui type <name> "hello" --enter -a codex-1         # Type text
@@ -140,6 +155,7 @@ agui resume <name>                                  # Hand GUI back to agent
 agui sync-back <name>                               # Sync fresh worker cookies back to master
 agui release <name> -a codex-1                      # Release exclusive lease
 agui stop <name> -a codex-1                         # Destroy mini-GUI
+agui update [--setup]                               # Pull latest GitHub commit & refresh daemon/skills
 agui skill / agui docs                              # Built-in agent operating manual
 ```
 
@@ -147,7 +163,7 @@ agui skill / agui docs                              # Built-in agent operating m
 
 ## MCP Server Configuration (`agui-mcp`)
 
-Register `agui mcp` as a `stdio` MCP server in Antigravity, Codex, Claude Code, or Cursor (17 tools including `gui_window`, `gui_cua_tool`, `gui_need_human`, `gui_get_skill`):
+Register `agui mcp` as a `stdio` MCP server in Antigravity, Codex, Claude Code, or Cursor (19 tools including `gui_exec`, `gui_logs`, `gui_window`, `gui_cua_tool`, `gui_need_human`, `gui_get_skill`):
 
 ```json
 {

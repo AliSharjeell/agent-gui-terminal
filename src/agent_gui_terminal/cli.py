@@ -136,7 +136,14 @@ def _ensure_daemon() -> None:
     raise typer.Exit(code=1)
 
 
-def _api(method: str, path: str, *, json_body: dict[str, Any] | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def _api(
+    method: str,
+    path: str,
+    *,
+    json_body: dict[str, Any] | None = None,
+    params: dict[str, Any] | None = None,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
     _ensure_daemon()
     try:
         resp = httpx.request(
@@ -144,7 +151,7 @@ def _api(method: str, path: str, *, json_body: dict[str, Any] | None = None, par
             f"{DAEMON_URL}{path}",
             json=json_body,
             params=params,
-            timeout=30.0,
+            timeout=timeout,
         )
     except httpx.RequestError as exc:
         console.print(f"[red]Request error:[/red] {exc}")
@@ -183,6 +190,221 @@ def cmd_daemon(
     import uvicorn
 
     uvicorn.run("agent_gui_terminal.server:app", host=host, port=port, log_level="info")
+
+
+def _to_wsl_path(path: Path) -> str:
+    resolved = path.resolve()
+    drive = resolved.drive.rstrip(":").lower()
+    rest = resolved.as_posix().split(":", 1)[-1]
+    return f"/mnt/{drive}{rest}"
+
+
+def _sync_agent_skills(repo_dir: Path) -> list[str]:
+    """Copy skills/agent-gui-terminal/SKILL.md into standard detected AI agent skill directories."""
+    skill_src = repo_dir / "skills" / "agent-gui-terminal" / "SKILL.md"
+    if not skill_src.exists():
+        return []
+    home = Path.home()
+    targets: list[Path] = [home / ".agents" / "skills" / "agent-gui-terminal"]
+    for agent_root in (
+        home / ".gemini" / "antigravity",
+        home / ".claude",
+        home / ".codex",
+        home / ".cursor",
+    ):
+        if agent_root.exists():
+            targets.append(agent_root / "skills" / "agent-gui-terminal")
+    synced: list[str] = []
+    for target in targets:
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(skill_src, target / "SKILL.md")
+            synced.append(str(target / "SKILL.md"))
+        except OSError:
+            pass
+    return synced
+
+
+def _find_update_repo(explicit_dir: Path | None = None) -> Path:
+    candidates: list[Path] = []
+    if explicit_dir:
+        candidates.append(explicit_dir)
+    env_dir = os.environ.get("AGUI_INSTALL_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.append(Path(__file__).resolve().parents[2])
+    candidates.append(Path.home() / ".agent-gui-terminal" / "src")
+    for cand in candidates:
+        if cand and (cand / ".git").exists():
+            return cand.resolve()
+    raise RuntimeError(
+        "No git checkout of agent-gui-terminal found. Re-install via install.ps1 / install.sh or pass --dir <repo-path>."
+    )
+
+
+@app.command("update")
+def cmd_update(
+    branch: str = typer.Option("main", "--branch", "-b", help="GitHub branch to pull from."),
+    repo_dir: Optional[Path] = typer.Option(None, "--dir", help="Optional git checkout directory to update."),
+    restart: bool = typer.Option(True, "--restart/--no-restart", help="Restart agui-daemon after updating so new routes & features take effect immediately."),
+    run_setup: bool = typer.Option(False, "--setup", help="Also re-run `agui setup` to refresh OS/WSL2/Docker dependencies."),
+    force: bool = typer.Option(False, "--force", "-f", help="Force reinstall, skill re-sync, and daemon restart even if already on latest commit."),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Update agent-gui-terminal from the latest GitHub commit, sync agent skills, and refresh the daemon."""
+    try:
+        repo = _find_update_repo(repo_dir)
+    except RuntimeError as exc:
+        if json_out:
+            _print_json({"ok": False, "error": str(exc)})
+        else:
+            console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+    def _git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    old_commit = _git("rev-parse", "--short", "HEAD").stdout.strip() or "unknown"
+    status_out = _git("status", "--porcelain").stdout.strip()
+    if status_out:
+        msg = f"Local uncommitted changes in {repo} prevent fast-forward update. Commit or stash them first."
+        if json_out:
+            _print_json({"ok": False, "error": msg, "repo_dir": str(repo), "dirty": True})
+        else:
+            console.print(f"[yellow]{msg}[/yellow]")
+        raise typer.Exit(code=1)
+
+    fetch = _git("fetch", "origin", branch)
+    if fetch.returncode != 0:
+        msg = f"git fetch failed: {(fetch.stderr or fetch.stdout).strip()}"
+        if json_out:
+            _print_json({"ok": False, "error": msg, "repo_dir": str(repo)})
+        else:
+            console.print(f"[red]{msg}[/red]")
+        raise typer.Exit(code=1)
+
+    pull = _git("pull", "--ff-only", "origin", branch)
+    if pull.returncode != 0:
+        msg = f"git pull --ff-only failed: {(pull.stderr or pull.stdout).strip()}"
+        if json_out:
+            _print_json({"ok": False, "error": msg, "repo_dir": str(repo)})
+        else:
+            console.print(f"[red]{msg}[/red]")
+        raise typer.Exit(code=1)
+
+    new_commit = _git("rev-parse", "--short", "HEAD").stdout.strip() or old_commit
+    updated = old_commit != new_commit
+    commits: list[str] = []
+    if updated:
+        log_res = _git("log", "--oneline", f"{old_commit}..{new_commit}")
+        commits = [line.strip() for line in log_res.stdout.splitlines() if line.strip()]
+
+    reinstalled = False
+    wsl_reinstalled = False
+    daemon_restarted = False
+    sys_name = platform.system().lower()
+
+    if updated or force or run_setup:
+        pip_res = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "-e", str(repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        reinstalled = pip_res.returncode == 0
+
+        if sys_name == "windows" and shutil.which("wsl"):
+            wsl_repo = _to_wsl_path(repo)
+            wsl_pip = subprocess.run(
+                [
+                    "wsl",
+                    "-d",
+                    WSL_DISTRO,
+                    "--",
+                    "bash",
+                    "-lc",
+                    f"if [ -x \"$HOME/.agent-gui-terminal/venv/bin/pip\" ]; then "
+                    f"\"$HOME/.agent-gui-terminal/venv/bin/pip\" install -q -e '{wsl_repo}'; fi",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            wsl_reinstalled = wsl_pip.returncode == 0
+
+    skills_synced = _sync_agent_skills(repo)
+
+    if run_setup:
+        if sys_name == "windows":
+            wsl_repo = _to_wsl_path(repo)
+            subprocess.run(["wsl", "-d", WSL_DISTRO, "--", "bash", f"{wsl_repo}/scripts/wsl_setup.sh", wsl_repo], check=False)
+        elif sys_name == "linux":
+            subprocess.run(["bash", str(repo / "scripts" / "linux_setup.sh"), str(repo)], check=False)
+        elif sys_name == "darwin":
+            subprocess.run(["bash", str(repo / "scripts" / "macos_setup.sh"), str(repo)], check=False)
+
+    if restart and (updated or force or run_setup):
+        # Gracefully restart ONLY the FastAPI daemon (running Xvfb/Openbox/noVNC mini-GUIs stay alive!)
+        if sys_name == "windows" and shutil.which("wsl"):
+            subprocess.run(
+                [
+                    "wsl",
+                    "-d",
+                    WSL_DISTRO,
+                    "--",
+                    "bash",
+                    "-lc",
+                    "pkill -f 'agent_gui_terminal.server|agui-daemon' 2>/dev/null || true",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            time.sleep(0.5)
+            _ensure_daemon()
+            daemon_restarted = _daemon_healthy()
+        elif sys_name == "linux":
+            subprocess.run(
+                ["bash", "-lc", "pkill -f 'agent_gui_terminal.server|agui-daemon' 2>/dev/null || true"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            time.sleep(0.5)
+            _ensure_daemon()
+            daemon_restarted = _daemon_healthy()
+
+    result = {
+        "ok": True,
+        "repo_dir": str(repo),
+        "branch": branch,
+        "old_commit": old_commit,
+        "new_commit": new_commit,
+        "updated": updated,
+        "commits": commits,
+        "reinstalled": reinstalled,
+        "wsl_reinstalled": wsl_reinstalled,
+        "skills_synced": len(skills_synced),
+        "daemon_restarted": daemon_restarted,
+    }
+    if json_out:
+        _print_json(result)
+        return
+
+    if updated:
+        console.print(f"[green]Updated[/green] agent-gui-terminal: [dim]{old_commit}[/dim] -> [bold]{new_commit}[/bold] ({len(commits)} new commit{'s' if len(commits) != 1 else ''})")
+        for c in commits[:10]:
+            console.print(f"  [dim]•[/dim] {c}")
+    else:
+        console.print(f"[green]Already up to date[/green] at [bold]{new_commit}[/bold] ({repo})")
+    console.print(
+        f"[dim]skills_synced={len(skills_synced)}  daemon_restarted={daemon_restarted}[/dim]"
+    )
 
 
 @app.command("setup")
@@ -580,8 +802,9 @@ def cmd_key(
 def cmd_open(
     name: str = typer.Argument(...),
     url: Optional[str] = typer.Option(None, "--url", "-u", help="Open a URL in Chrome."),
-    app_name: Optional[str] = typer.Option(None, "--app", help="Open a desktop app (galculator, mousepad, xterm, xcalc, xclock)."),
+    app_name: Optional[str] = typer.Option(None, "--app", help="Open a desktop app (files, terminal, mousepad, galculator, xterm, xcalc)."),
     command: Optional[str] = typer.Option(None, "--cmd", help="Run an arbitrary GUI command."),
+    cwd: Optional[str] = typer.Option(None, "--cwd", help="Optional working directory inside the VM (Windows paths auto-translate on WSL2)."),
     agent: Optional[str] = typer.Option(None, "--agent", "-a"),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
@@ -589,12 +812,82 @@ def cmd_open(
     data = _api(
         "POST",
         f"/api/guis/{name}/open",
-        json_body={"url": url, "app": app_name, "command": command, "agent_id": _default_agent(agent)},
+        json_body={
+            "url": url,
+            "app": app_name,
+            "command": command,
+            "cwd": cwd,
+            "agent_id": _default_agent(agent),
+        },
     )
     if json_out:
         _print_json(data)
     else:
         console.print(f"opened {data.get('opened')} in {name}")
+
+
+@app.command("exec")
+def cmd_exec(
+    name: str = typer.Argument(..., help="Mini-GUI name."),
+    command: str = typer.Argument(..., help="Shell command or app to run inside the mini-GUI's X11 display."),
+    cwd: Optional[str] = typer.Option(None, "--cwd", help=r"Working directory (Windows paths like C:\proj auto-translate on WSL2)."),
+    background: bool = typer.Option(False, "--bg", "--background", help="Run detached in the background (ideal for GUI apps & dev servers)."),
+    timeout: float = typer.Option(60.0, "--timeout", "-t", help="Timeout in seconds for synchronous commands (1-600)."),
+    agent: Optional[str] = typer.Option(None, "--agent", "-a"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Run commands, launch apps, or execute tests inside a mini-GUI's X11 + D-Bus environment."""
+    data = _api(
+        "POST",
+        f"/api/guis/{name}/exec",
+        json_body={
+            "command": command,
+            "cwd": cwd,
+            "background": background,
+            "timeout": timeout,
+            "agent_id": _default_agent(agent),
+        },
+        timeout=max(30.0, timeout + 15.0) if not background else 30.0,
+    )
+    if json_out:
+        _print_json(data)
+        return
+    if background:
+        state = "[green]running[/green]" if data.get("alive") else "[yellow]exited[/yellow]"
+        console.print(f"exec[bg] {name} pid={data.get('pid')} {state}  log={data.get('log_name')}")
+        if data.get("initial_output"):
+            typer.echo(data["initial_output"].rstrip())
+        return
+    if data.get("stdout"):
+        typer.echo(data["stdout"], nl=False)
+    if data.get("stderr"):
+        typer.echo(data["stderr"], err=True, nl=False)
+    if data.get("timed_out"):
+        console.print(f"\n[yellow]Timed out after {timeout}s[/yellow]")
+        raise typer.Exit(code=124)
+    rc = int(data.get("exit_code", 0))
+    if rc != 0:
+        raise typer.Exit(code=rc)
+
+
+@app.command("logs")
+def cmd_logs(
+    name: str = typer.Argument(..., help="Mini-GUI name."),
+    proc: Optional[str] = typer.Option(None, "--proc", "-p", help="Optional process/log filter (e.g. exec_npm, app_python, browser)."),
+    lines: int = typer.Option(80, "--lines", "-n", help="Number of tail lines to show."),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Read stdout/stderr logs of apps and background processes running inside a mini-GUI."""
+    data = _api("GET", f"/api/guis/{name}/logs", params={"proc": proc, "lines": lines})
+    if json_out:
+        _print_json(data)
+        return
+    if not data.get("proc"):
+        console.print(f"[dim]No logs found for '{name}'.[/dim]")
+        return
+    console.print(f"[bold]{name}[/bold]  log=[cyan]{data['proc']}[/cyan]  [dim](available: {', '.join(data.get('available', [])[:8])})[/dim]")
+    if data.get("content"):
+        typer.echo(data["content"])
 
 
 @app.command("shot")

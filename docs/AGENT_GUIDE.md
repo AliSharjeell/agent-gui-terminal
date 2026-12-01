@@ -10,6 +10,8 @@ This guide is embedded directly inside the CLI (`agui docs` / `agui skill`) so a
 | Spawn isolated GUI | `agui spawn --agent codex-1 --from-master --json` |
 | Open URL in Chrome | `agui open <name> --url https://example.com --agent codex-1` |
 | Open test desktop app | `agui open <name> --app files --agent codex-1` (`terminal`, `mousepad`, `galculator`) |
+| Run app / tests in VM | `agui exec <name> "npm run dev" --cwd /path/to/app --bg --agent codex-1` |
+| Tail VM app logs | `agui logs <name>` |
 | Hyprland tile / fullscreen | `agui window <name> tile -a codex-1` / `agui window <name> fullscreen -a codex-1` |
 | Capture screenshot | `agui shot <name> -o frame.png` |
 | Inspect windows + `trycua` | `agui state <name>` |
@@ -17,6 +19,7 @@ This guide is embedded directly inside the CLI (`agui docs` / `agui skill`) so a
 | Smooth click / type / key | `agui click <name> 640 400 --agent codex-1` / `agui type <name> "hi" --enter --agent codex-1` |
 | Ask user to log in | `agui need-human <name> --agent codex-1 --reason "Please sign into Gmail"` |
 | Sync new login to master | `agui sync-back <name>` |
+| Update from GitHub | `agui update` (`--setup` to also refresh OS deps) |
 | Release or destroy GUI | `agui release <name> --agent codex-1` / `agui stop <name> --agent codex-1` |
 
 ## Exclusive Leasing & Error Codes
@@ -39,4 +42,4 @@ Register `agui-mcp` (or `agui mcp`) as a `stdio` MCP server in Antigravity, Code
 }
 ```
 
-Available MCP tools: `gui_get_skill`, `gui_list`, `gui_spawn`, `gui_claim`, `gui_release`, `gui_stop`, `gui_screenshot`, `gui_state`, `gui_click`, `gui_move`, `gui_type`, `gui_key`, `gui_scroll`, `gui_open`, `gui_need_human`, `gui_cua_tool`.
+Available MCP tools: `gui_get_skill`, `gui_list`, `gui_spawn`, `gui_claim`, `gui_release`, `gui_stop`, `gui_screenshot`, `gui_state`, `gui_click`, `gui_move`, `gui_type`, `gui_key`, `gui_scroll`, `gui_open`, `gui_exec`, `gui_logs`, `gui_window`, `gui_need_human`, `gui_cua_tool`.

@@ -21,6 +21,7 @@ from .models import (
     ClaimRequest,
     ClickRequest,
     DragRequest,
+    ExecRequest,
     KeyRequest,
     MoveRequest,
     NeedHumanRequest,
@@ -279,8 +280,35 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
                 url=req.url,
                 app=req.app,
                 command=req.command,
+                cwd=req.cwd,
                 agent_id=req.agent_id,
             )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/exec")
+    def api_exec(name: str, req: ExecRequest) -> dict[str, Any]:
+        try:
+            return orch.exec_command(
+                name,
+                req.command,
+                cwd=req.cwd,
+                background=req.background,
+                timeout=req.timeout,
+                env=req.env,
+                agent_id=req.agent_id,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}/logs")
+    def api_logs(
+        name: str,
+        proc: str | None = Query(default=None),
+        lines: int = Query(default=80),
+    ) -> dict[str, Any]:
+        try:
+            return orch.get_logs(name, proc=proc, lines=lines)
         except Exception as exc:
             raise _map_error(exc)
 

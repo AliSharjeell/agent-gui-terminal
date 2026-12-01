@@ -100,3 +100,41 @@ def test_human_handoff_and_resume_flow(tmp_path):
         json={"x": 100, "y": 100, "agent_id": "codex-1"},
     )
     assert r_click.status_code == 200
+
+
+def test_exec_and_logs_enforce_leasing(tmp_path):
+    client = _make_client(tmp_path)
+    client.post("/api/guis", json={"name": "app-vm", "agent_id": "codex-dev"})
+
+    # Another agent cannot exec inside app-vm -> 409 Conflict
+    r_conflict = client.post(
+        "/api/guis/app-vm/exec",
+        json={"command": "pytest -q", "agent_id": "other-agent"},
+    )
+    assert r_conflict.status_code == 409
+
+    # Owner can run sync tests
+    r_sync = client.post(
+        "/api/guis/app-vm/exec",
+        json={"command": "pytest -q", "cwd": "/tmp", "agent_id": "codex-dev"},
+    )
+    assert r_sync.status_code == 200
+    body = r_sync.json()
+    assert body["ok"] is True
+    assert body["background"] is False
+    assert body["exit_code"] == 0
+    assert "pytest -q" in body["stdout"]
+
+    # Owner can start background app / dev server
+    r_bg = client.post(
+        "/api/guis/app-vm/exec",
+        json={"command": "npm run dev", "background": True, "agent_id": "codex-dev"},
+    )
+    assert r_bg.status_code == 200
+    assert r_bg.json()["background"] is True
+    assert r_bg.json()["alive"] is True
+
+    # Logs endpoint returns cleanly
+    r_logs = client.get("/api/guis/app-vm/logs")
+    assert r_logs.status_code == 200
+    assert r_logs.json()["session"] == "app-vm"

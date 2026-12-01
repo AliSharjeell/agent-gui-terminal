@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-SKILL_FALLBACK = """---
+SKILL_FALLBACK = r"""---
 name: agent-gui-terminal
 description: Drive isolated virtual desktop mini-GUIs (Xvfb + Openbox + noVNC + trycua cua-driver + Chrome) with strict exclusive agent leasing, shared logged-in sessions, and human-in-the-loop login handoff.
 ---
@@ -38,12 +38,14 @@ You are an external agent (Antigravity, Codex, Claude Code, Cursor, etc.) drivin
    - `agui cua <gui-name> <tool-name> --args '{...}'` — invoke any native `trycua` `cua-driver` MCP tool directly on that GUI's `DISPLAY`.
    - `agui click`, `agui move`, `agui drag`, `agui scroll`, `agui type`, `agui key`, `agui open` — deterministic CUA actions with smooth lightweight cursor glide.
    - Browser-use / Playwright agents can also attach directly to the GUI's `cdp_url` (`http://127.0.0.1:<cdp_port>`).
-6. **Basic desktop apps for testing**:
-   - `agui open <gui-name> --app galculator` (calculator)
-   - `agui open <gui-name> --app mousepad` (text editor)
-   - `agui open <gui-name> --app xterm` (terminal)
-   - `agui open <gui-name> --url https://example.com` (Chrome)
-7. **Always clean up when done**:
+6. **Run & test apps inside the VM**:
+   - `agui exec <gui-name> "npm run dev" --cwd /path/to/app --bg --agent <your-id>` — run dev servers or desktop GUI apps inside the VM's `DISPLAY` (Windows paths like `C:\proj` auto-translate on WSL2).
+   - `agui exec <gui-name> "pytest -q" --cwd /path/to/app --agent <your-id>` — run commands/tests synchronously and capture stdout/stderr/exit_code.
+   - `agui logs <gui-name>` — tail stdout/stderr logs of background apps.
+   - Built-in apps: `agui open <gui-name> --app files|terminal|mousepad|galculator` or `--url http://127.0.0.1:5173`.
+7. **Self-update from GitHub**:
+   - Whenever the user asks to update `agent-gui-terminal` / `agui`, run `agui update --json` (pulls latest GitHub commit, refreshes packages & skills, and restarts the daemon cleanly).
+8. **Always clean up when done**:
    - Release your lease (`agui release <gui-name> --agent <your-id>`) or destroy the GUI (`agui stop <gui-name> --agent <your-id>`).
 """
 

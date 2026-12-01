@@ -24,6 +24,9 @@ def test_mcp_tool_catalog_covers_core_cua_and_locking_tools():
         "gui_key",
         "gui_scroll",
         "gui_open",
+        "gui_exec",
+        "gui_logs",
+        "gui_window",
         "gui_need_human",
         "gui_cua_tool",
     }
@@ -37,5 +40,7 @@ def test_mcp_gui_get_skill_works_offline():
         text = res["content"][0]["text"]
         assert "agent-gui-terminal" in text
         assert "need-human" in text
+        assert "agui exec" in text
+        assert "agui update" in text
     finally:
         client.close()

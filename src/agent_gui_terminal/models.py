@@ -150,6 +150,16 @@ class OpenAppRequest(BaseModel):
     url: str | None = None
     app: str | None = None  # browser | galculator | mousepad | xterm | xcalc | xclock | custom command
     command: str | None = None
+    cwd: str | None = None
+    agent_id: str | None = None
+
+
+class ExecRequest(BaseModel):
+    command: str
+    cwd: str | None = None
+    background: bool = False
+    timeout: float = 60.0
+    env: dict[str, str] = Field(default_factory=dict)
     agent_id: str | None = None
 
 

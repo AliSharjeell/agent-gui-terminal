@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 from . import desktop_theme
 from .config import DEFAULT_DEPTH, get_logs_dir
@@ -415,6 +417,33 @@ def launch_browser(
     return _spawn_bg(cmd, env, session_name, "browser")
 
 
+def _resolve_cwd(cwd: str | None) -> str | None:
+    """Resolve working directory, translating Windows paths (e.g. C:\\proj) to /mnt/c/proj on WSL2."""
+    if not cwd:
+        return None
+    raw = cwd.strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    if p.exists():
+        return str(p)
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", raw)
+    if m and Path("/mnt").exists():
+        drive = m.group(1).lower()
+        rest = m.group(2).replace("\\", "/")
+        wsl_path = Path(f"/mnt/{drive}/{rest}")
+        if wsl_path.exists():
+            return str(wsl_path)
+    expanded = Path(os.path.expanduser(raw))
+    if expanded.exists():
+        return str(expanded)
+    raise ValueError(f"Working directory does not exist inside VM: '{cwd}'")
+
+
+def _needs_shell(command: str) -> bool:
+    return any(tok in command for tok in ("&&", "||", "|", ";", ">", "<", "$(", "`", "\n", "="))
+
+
 def launch_app(
     *,
     session_name: str,
@@ -422,9 +451,11 @@ def launch_app(
     dbus_address: str | None,
     app: str | None = None,
     command: str | None = None,
+    cwd: str | None = None,
 ) -> tuple[int, str]:
-    """Launch a built-in Linux GUI app (galculator, mousepad, xterm, xcalc, etc.) or custom command."""
+    """Launch a built-in Linux GUI app (galculator, mousepad, xterm, xcalc, etc.) or custom app/command."""
     env = _x11_env(display, dbus_address)
+    resolved_cwd = _resolve_cwd(cwd)
 
     if app:
         key = app.strip().lower()
@@ -432,19 +463,168 @@ def launch_app(
             cmd = BUILTIN_APPS[key]
             label = key
         else:
-            cmd = shlex.split(app)
-            label = cmd[0]
+            cmd = ["bash", "-lc", app] if _needs_shell(app) else shlex.split(app)
+            label = re.sub(r"[^a-zA-Z0-9_.-]+", "_", Path(shlex.split(app)[0]).name)[:24] or "app"
     elif command:
-        cmd = shlex.split(command)
-        label = cmd[0]
+        cmd = ["bash", "-lc", command] if _needs_shell(command) else shlex.split(command)
+        first = shlex.split(command)[0] if not _needs_shell(command) else "cmd"
+        label = re.sub(r"[^a-zA-Z0-9_.-]+", "_", Path(first).name)[:24] or "cmd"
     else:
         raise ValueError("Provide either app or command")
 
-    if not shutil.which(cmd[0]):
-        raise RuntimeError(f"Application '{cmd[0]}' is not installed in WSL2. Run 'agui setup'.")
+    if cmd[0] != "bash" and not shutil.which(cmd[0]) and not Path(cmd[0]).exists():
+        raise RuntimeError(f"Application '{cmd[0]}' is not installed in this VM. Run 'agui setup' or install it via 'agui exec'.")
 
-    pid = _spawn_bg(cmd, env, session_name, f"app_{label}")
-    return pid, label
+    log_fh = _open_log(session_name, f"app_{label}")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=resolved_cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    log_fh.close()
+    return proc.pid, label
+
+
+def exec_in_display(
+    *,
+    session_name: str,
+    display: str,
+    dbus_address: str | None,
+    command: str,
+    cwd: str | None = None,
+    background: bool = False,
+    timeout: float = 60.0,
+    env_extra: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run a shell command or launch/test a GUI or web app inside a mini-GUI's X11 + D-Bus environment."""
+    if not command or not command.strip():
+        raise ValueError("Command must not be empty")
+
+    env = _x11_env(display, dbus_address)
+    if env_extra:
+        env.update({str(k): str(v) for k, v in env_extra.items()})
+    resolved_cwd = _resolve_cwd(cwd)
+
+    if background:
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", command.strip().split()[0])[:20].strip("_") or "app"
+        log_name = f"exec_{slug}_{int(time.time())}"
+        log_path = get_logs_dir() / f"{session_name}_{log_name}.log"
+        with open(log_path, "ab") as log_fh:
+            proc = subprocess.Popen(
+                ["bash", "-lc", command],
+                cwd=resolved_cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        time.sleep(0.25)
+        alive = _pid_alive(proc.pid)
+        initial_output = ""
+        try:
+            if log_path.exists():
+                initial_output = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+        except OSError:
+            pass
+        return {
+            "ok": True,
+            "background": True,
+            "pid": proc.pid,
+            "alive": alive,
+            "display": display,
+            "cwd": resolved_cwd or os.getcwd(),
+            "log_name": log_name,
+            "log_path": str(log_path),
+            "initial_output": initial_output,
+        }
+
+    clamped_timeout = max(1.0, min(float(timeout), 600.0))
+    t0 = time.monotonic()
+    timed_out = False
+    try:
+        completed = subprocess.run(
+            ["bash", "-lc", command],
+            cwd=resolved_cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=clamped_timeout,
+            check=False,
+        )
+        exit_code = completed.returncode
+        stdout = completed.stdout
+        stderr = completed.stderr
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        exit_code = -1
+        stdout = (exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
+        stderr = (exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))
+
+    max_chars = 64_000
+    truncated = len(stdout) > max_chars or len(stderr) > max_chars
+    if len(stdout) > max_chars:
+        stdout = stdout[-max_chars:]
+    if len(stderr) > max_chars:
+        stderr = stderr[-max_chars:]
+
+    return {
+        "ok": (exit_code == 0 and not timed_out),
+        "background": False,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "duration_ms": int((time.monotonic() - t0) * 1000),
+        "display": display,
+        "cwd": resolved_cwd or os.getcwd(),
+        "stdout": stdout,
+        "stderr": stderr,
+        "truncated": truncated,
+    }
+
+
+def read_session_logs(session_name: str, *, proc: str | None = None, lines: int = 80) -> dict[str, Any]:
+    """List available process logs for a mini-GUI and return the tail of the requested or latest log."""
+    logs_dir = get_logs_dir()
+    prefix = f"{session_name}_"
+    matches = sorted(
+        logs_dir.glob(f"{prefix}*.log"),
+        key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+        reverse=True,
+    )
+    available = [p.name[len(prefix) : -4] for p in matches]
+    if not matches:
+        return {"session": session_name, "available": [], "proc": None, "content": ""}
+
+    chosen = matches[0]
+    if proc:
+        exact = logs_dir / f"{prefix}{proc}.log"
+        if exact.exists():
+            chosen = exact
+        else:
+            partial = [p for p in matches if proc.lower() in p.name.lower()]
+            if partial:
+                chosen = partial[0]
+
+    clamped = max(1, min(int(lines), 1000))
+    try:
+        text = chosen.read_text(encoding="utf-8", errors="replace")
+        tail = "\n".join(text.splitlines()[-clamped:])
+    except OSError as exc:
+        tail = f"(failed to read log: {exc})"
+
+    return {
+        "session": session_name,
+        "proc": chosen.name[len(prefix) : -4],
+        "log_path": str(chosen),
+        "available": available[:30],
+        "content": tail,
+    }
 
 
 def stop_virtual_desktop(pids: dict[str, int], display_num: int) -> None:

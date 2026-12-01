@@ -16,14 +16,42 @@ import shutil
 from pathlib import Path
 
 DEFAULT_WALLPAPER = Path(__file__).parent / "assets" / "wallpaper.jpg"
+ICONS_DIR = Path(__file__).parent / "assets" / "icons"
 
-# Clean 12x12 filled circle XBM bitmap for macOS-style traffic light window buttons
+# Crisp 12x12 filled circle + macOS hover glyphs (x / - / +) XBM bitmaps for Openbox traffic lights
 CIRCLE_XBM = """#define circle_width 12
 #define circle_height 12
 static unsigned char circle_bits[] = {
-   0xf0, 0x00, 0xf8, 0x01, 0xfc, 0x03, 0xfe, 0x07,
-   0xfe, 0x07, 0xfe, 0x07, 0xfe, 0x07, 0xfe, 0x07,
-   0xfe, 0x07, 0xfc, 0x03, 0xf8, 0x01, 0xf0, 0x00
+   0xf0, 0x00, 0xfc, 0x03, 0xfe, 0x07, 0xfe, 0x07,
+   0xff, 0x0f, 0xff, 0x0f, 0xff, 0x0f, 0xff, 0x0f,
+   0xfe, 0x07, 0xfe, 0x07, 0xfc, 0x03, 0xf0, 0x00
+};
+"""
+
+CIRCLE_CLOSE_HOVER_XBM = """#define close_hover_width 12
+#define close_hover_height 12
+static unsigned char close_hover_bits[] = {
+   0xf0, 0x00, 0xfc, 0x03, 0xfe, 0x07, 0xf6, 0x06,
+   0x6f, 0x0f, 0x9f, 0x0f, 0x9f, 0x0f, 0x6f, 0x0f,
+   0xf6, 0x06, 0xfe, 0x07, 0xfc, 0x03, 0xf0, 0x00
+};
+"""
+
+CIRCLE_ICONIFY_HOVER_XBM = """#define iconify_hover_width 12
+#define iconify_hover_height 12
+static unsigned char iconify_hover_bits[] = {
+   0xf0, 0x00, 0xfc, 0x03, 0xfe, 0x07, 0xfe, 0x07,
+   0xff, 0x0f, 0x07, 0x0e, 0x07, 0x0e, 0xff, 0x0f,
+   0xfe, 0x07, 0xfe, 0x07, 0xfc, 0x03, 0xf0, 0x00
+};
+"""
+
+CIRCLE_MAX_HOVER_XBM = """#define max_hover_width 12
+#define max_hover_height 12
+static unsigned char max_hover_bits[] = {
+   0xf0, 0x00, 0xfc, 0x03, 0xfe, 0x07, 0x9e, 0x07,
+   0x9f, 0x0f, 0x07, 0x0e, 0x07, 0x0e, 0x9f, 0x0f,
+   0x9e, 0x07, 0xfe, 0x07, 0xfc, 0x03, 0xf0, 0x00
 };
 """
 
@@ -101,21 +129,34 @@ def get_wallpaper_path() -> Path:
     return DEFAULT_WALLPAPER
 
 
+def get_icon_path(icon_name: str, fallback: str) -> str:
+    """Return bundled macOS-style squircle PNG icon path, falling back to system icon name."""
+    candidate = ICONS_DIR / f"{icon_name}.png"
+    if candidate.exists():
+        return str(candidate)
+    return fallback
+
+
 def ensure_aguidark_openbox_theme() -> Path:
     """Install the AguiDark macOS-inspired Openbox theme into ~/.themes/AguiDark."""
     theme_dir = Path.home() / ".themes" / "AguiDark" / "openbox-3"
     theme_dir.mkdir(parents=True, exist_ok=True)
     (theme_dir / "themerc").write_text(OPENBOX_THEMERC, encoding="utf-8")
-    for btn_file in (
-        "close.xbm",
-        "iconify.xbm",
-        "max.xbm",
-        "max_toggled.xbm",
-        "close_hover.xbm",
-        "iconify_hover.xbm",
-        "max_hover.xbm",
-    ):
-        (theme_dir / btn_file).write_text(CIRCLE_XBM, encoding="utf-8")
+    button_bitmaps = {
+        "close.xbm": CIRCLE_XBM,
+        "iconify.xbm": CIRCLE_XBM,
+        "max.xbm": CIRCLE_XBM,
+        "max_toggled.xbm": CIRCLE_XBM,
+        "close_hover.xbm": CIRCLE_CLOSE_HOVER_XBM,
+        "close_pressed.xbm": CIRCLE_CLOSE_HOVER_XBM,
+        "iconify_hover.xbm": CIRCLE_ICONIFY_HOVER_XBM,
+        "iconify_pressed.xbm": CIRCLE_ICONIFY_HOVER_XBM,
+        "max_hover.xbm": CIRCLE_MAX_HOVER_XBM,
+        "max_pressed.xbm": CIRCLE_MAX_HOVER_XBM,
+        "max_toggled_hover.xbm": CIRCLE_MAX_HOVER_XBM,
+    }
+    for btn_file, xbm_data in button_bitmaps.items():
+        (theme_dir / btn_file).write_text(xbm_data, encoding="utf-8")
     return theme_dir
 
 
@@ -170,7 +211,7 @@ def ensure_openbox_rc() -> Path:
   <placement><policy>Smart</policy><center>yes</center></placement>
   <margins>
     <top>26</top>
-    <bottom>64</bottom>
+    <bottom>68</bottom>
     <left>8</left>
     <right>8</right>
   </margins>
@@ -243,31 +284,31 @@ def write_session_dock_and_bar(
             "01-browser.desktop",
             "Browser",
             chrome_exec,
-            "google-chrome",
+            get_icon_path("browser", "google-chrome"),
         ),
         (
             "02-files.desktop",
             "Files",
             "pcmanfm",
-            "system-file-manager",
+            get_icon_path("files", "system-file-manager"),
         ),
         (
             "03-terminal.desktop",
             "Terminal",
             terminal_exec,
-            "utilities-terminal",
+            get_icon_path("terminal", "utilities-terminal"),
         ),
         (
             "04-notes.desktop",
             "Notes",
             "mousepad",
-            "accessories-text-editor",
+            get_icon_path("notes", "accessories-text-editor"),
         ),
         (
             "05-calculator.desktop",
             "Calculator",
             "galculator",
-            "accessories-calculator",
+            get_icon_path("calculator", "accessories-calculator"),
         ),
     ]
 
@@ -355,18 +396,18 @@ clock_background_id = 0
         encoding="utf-8",
     )
 
-    # 2. macOS-style Floating Centered Bottom App Dock
+    # 2. macOS-style Floating Centered Bottom App Dock (squircle icons + glass pill)
     dock_rc = base / "dock.tint2rc"
     dock_rc.write_text(
         f"""# agui macOS-style Floating App Dock
-rounded = 14
+rounded = 16
 border_width = 1
 border_sides = TBLR
-background_color = #141418 94
-border_color = #32323a 100
+background_color = #16161b 92
+border_color = #3f3f46 95
 
 panel_items = L
-panel_size = 278 54
+panel_size = 316 58
 panel_margin = 0 6
 panel_padding = 14 6 10
 panel_background_id = 1
@@ -379,13 +420,13 @@ strut_policy = none
 panel_window_name = agui_dock
 autohide = 0
 
-launcher_padding = 6 2 14
+launcher_padding = 8 3 14
 launcher_background_id = 0
 launcher_icon_background_id = 0
-launcher_icon_size = 38
+launcher_icon_size = 42
 launcher_icon_asb = 100 0 0
 launcher_icon_theme = Papirus-Dark
-launcher_icon_theme_override = 1
+launcher_icon_theme_override = 0
 startup_notifications = 0
 launcher_tooltip = 1
 {chr(10).join(launcher_lines)}

@@ -180,7 +180,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "gui_open",
-        "description": "Open a URL in Chrome or launch a basic desktop app (galculator, mousepad, xterm, xcalc) in a mini-GUI.",
+        "description": "Open a URL in Chrome or launch a basic desktop app (files, terminal, mousepad, galculator) or custom command in a mini-GUI.",
         "inputSchema": {
             "type": "object",
             "required": ["name", "agent_id"],
@@ -190,6 +190,37 @@ TOOLS: list[dict[str, Any]] = [
                 "url": {"type": "string"},
                 "app": {"type": "string"},
                 "command": {"type": "string"},
+                "cwd": {"type": "string", "description": "Optional working directory (Windows paths auto-translate to /mnt/<drive> on WSL2)."},
+            },
+        },
+    },
+    {
+        "name": "gui_exec",
+        "description": "Run a shell command, launch a desktop/web app, or run tests inside a mini-GUI's isolated X11 + D-Bus environment. Supports synchronous stdout/stderr/exit_code or background=true for dev servers & GUI apps.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "agent_id", "command"],
+            "properties": {
+                "name": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "command": {"type": "string", "description": "Shell command to run inside the mini-GUI (e.g. 'npm run dev', 'python3 app.py', 'pytest -q')."},
+                "cwd": {"type": "string", "description": "Optional working directory (Windows paths auto-translate to /mnt/<drive> on WSL2)."},
+                "background": {"type": "boolean", "default": False, "description": "Run detached in background and return PID + log path (for GUI apps and dev servers)."},
+                "timeout": {"type": "number", "default": 60, "description": "Timeout in seconds for synchronous commands (1-600)."},
+                "env": {"type": "object", "default": {}, "description": "Optional extra environment variables."},
+            },
+        },
+    },
+    {
+        "name": "gui_logs",
+        "description": "Inspect stdout/stderr log tail of background apps, dev servers, or desktop processes running inside a mini-GUI.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string"},
+                "proc": {"type": "string", "description": "Optional process/log name filter (defaults to most recently updated log)."},
+                "lines": {"type": "integer", "default": 80},
             },
         },
     },
@@ -329,7 +360,25 @@ def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]
             "url": args.get("url"),
             "app": args.get("app"),
             "command": args.get("command"),
+            "cwd": args.get("cwd"),
             "agent_id": args["agent_id"],
+        }
+    elif tool_name == "gui_exec":
+        path = f"/api/guis/{args['name']}/exec"
+        payload = {
+            "command": args["command"],
+            "cwd": args.get("cwd"),
+            "background": bool(args.get("background", False)),
+            "timeout": float(args.get("timeout", 60.0)),
+            "env": args.get("env") or {},
+            "agent_id": args["agent_id"],
+        }
+    elif tool_name == "gui_logs":
+        method = "GET"
+        path = f"/api/guis/{args['name']}/logs"
+        params = {
+            "proc": args.get("proc"),
+            "lines": int(args.get("lines", 80)),
         }
     elif tool_name == "gui_need_human":
         path = f"/api/guis/{args['name']}/need-human"
@@ -357,7 +406,10 @@ def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]
     else:
         return {"isError": True, "content": [{"type": "text", "text": f"Unknown tool: {tool_name}"}]}
 
-    resp = client.request(method, path, json=payload, params=params)
+    req_timeout = 30.0
+    if tool_name == "gui_exec" and payload and not payload.get("background"):
+        req_timeout = max(30.0, float(payload.get("timeout", 60.0)) + 15.0)
+    resp = client.request(method, path, json=payload, params=params, timeout=req_timeout)
     text = resp.text
     try:
         text = json.dumps(resp.json(), indent=2)
