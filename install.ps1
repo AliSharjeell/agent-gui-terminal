@@ -50,6 +50,45 @@ if ($UserPath -notlike "*$ScriptsDir*") {
     Write-Host "[agui] Added $ScriptsDir to User PATH."
 }
 
+# Drop tiny .cmd shims into existing user-writable PATH dirs (e.g. ~/.local/bin, ~/bin, %APPDATA%\npm)
+# so already-running apps (T3 Code, Antigravity, Codex, Claude Code, Cursor) detect `agui` immediately
+# without needing a restart.
+$AguiExe = Join-Path $ScriptsDir "agui.exe"
+$AguiMcpExe = Join-Path $ScriptsDir "agui-mcp.exe"
+$CandidateShimDirs = @(
+    (Join-Path $HOME ".local\bin"),
+    (Join-Path $HOME "bin"),
+    (Join-Path $env:APPDATA "npm")
+)
+foreach ($Dir in $CandidateShimDirs) {
+    if (Test-Path $Dir) {
+        "@echo off`r`n`"$AguiExe`" %*`r`n" | Set-Content -Encoding ASCII -Path (Join-Path $Dir "agui.cmd")
+        "@echo off`r`n`"$AguiMcpExe`" %*`r`n" | Set-Content -Encoding ASCII -Path (Join-Path $Dir "agui-mcp.cmd")
+        Write-Host "[agui] Installed immediate PATH shims in $Dir"
+    }
+}
+
+# Auto-install agent-gui-terminal SKILL.md into standard agent skill folders
+$SkillSrc = Join-Path $InstallDir "skills\agent-gui-terminal\SKILL.md"
+if (Test-Path $SkillSrc) {
+    $SkillTargets = @((Join-Path $HOME ".agents\skills\agent-gui-terminal"))
+    foreach ($AgentRoot in @(
+        (Join-Path $HOME ".gemini\antigravity"),
+        (Join-Path $HOME ".claude"),
+        (Join-Path $HOME ".codex"),
+        (Join-Path $HOME ".cursor")
+    )) {
+        if (Test-Path $AgentRoot) {
+            $SkillTargets += (Join-Path $AgentRoot "skills\agent-gui-terminal")
+        }
+    }
+    foreach ($Target in $SkillTargets) {
+        New-Item -ItemType Directory -Force -Path $Target | Out-Null
+        Copy-Item -Force $SkillSrc (Join-Path $Target "SKILL.md")
+    }
+    Write-Host "[agui] Installed agent skill into $($SkillTargets.Count) agent skill directories."
+}
+
 # Run WSL2 setup inside Ubuntu
 $Drive = $InstallDir.Substring(0, 1).ToLower()
 $RelPath = $InstallDir.Substring(2).Replace("\", "/")
