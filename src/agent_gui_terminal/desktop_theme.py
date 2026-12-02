@@ -12,6 +12,7 @@ Creates:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -195,6 +196,24 @@ def ensure_gtk_dark_theme() -> None:
         "MiscDefaultGeometry=96x28\n",
         encoding="utf-8",
     )
+
+    # Configure galculator in Formula Entry mode (2) so full PEMDAS expressions evaluate accurately.
+    galc_dir = Path.home() / ".config" / "galculator"
+    galc_dir.mkdir(parents=True, exist_ok=True)
+    galc_conf = galc_dir / "galculator.conf"
+    if galc_conf.exists():
+        content = galc_conf.read_text(encoding="utf-8", errors="ignore")
+        if "default_notation_mode=" in content:
+            updated = re.sub(r"default_notation_mode=\d+", "default_notation_mode=2", content)
+        else:
+            updated = content.rstrip() + "\ndefault_notation_mode=2\n"
+        if updated != content:
+            galc_conf.write_text(updated, encoding="utf-8")
+    else:
+        galc_conf.write_text(
+            "[general]\nmode=0\ndefault_notation_mode=2\nshow_menu_bar=true\n",
+            encoding="utf-8",
+        )
 
 
 def ensure_openbox_rc() -> Path:
