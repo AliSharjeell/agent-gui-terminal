@@ -117,12 +117,60 @@ class MoveRequest(BaseModel):
 
 
 class ClickRequest(BaseModel):
-    x: int
-    y: int
+    x: int | None = None
+    y: int | None = None
     button: Literal["left", "middle", "right"] = "left"
     clicks: int = 1
+    element_token: str | None = None
+    pid: int | None = None
     agent_id: str | None = None
     smooth: bool = True
+
+
+class SetValueRequest(BaseModel):
+    element_token: str
+    value: str
+    pid: int | None = None
+    agent_id: str | None = None
+
+
+class RunStepsRequest(BaseModel):
+    steps: list[dict[str, Any]]
+    observe: dict[str, Any] | None = None
+    agent_id: str | None = None
+
+
+class VerifyStateRequest(BaseModel):
+    expect: list[dict[str, Any]]
+    pid: int | None = None
+    window_id: int | None = None
+
+
+class ZoomRequest(BaseModel):
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    pid: int | None = None
+    window_id: int | None = None
+
+
+class BrowserClickRequest(BaseModel):
+    ref: str
+    agent_id: str | None = None
+
+
+class BrowserTypeRequest(BaseModel):
+    ref: str
+    text: str
+    replace: bool = False
+    enter: bool = False
+    agent_id: str | None = None
+
+
+class BrowserNavigateRequest(BaseModel):
+    url: str
+    agent_id: str | None = None
 
 
 class DragRequest(BaseModel):
