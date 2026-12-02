@@ -162,6 +162,31 @@
     }
   }
 
+  function spawnTrail(layer, x0, y0, cx, cy, x1, y1, color) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.style.cssText =
+      "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;";
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute(
+      "d",
+      `M ${x0.toFixed(1)} ${y0.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x1.toFixed(1)} ${y1.toFixed(1)}`
+    );
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", color);
+    path.setAttribute("stroke-width", "2");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-dasharray", "6 6");
+    path.style.transition = "opacity 420ms ease-out";
+    path.style.opacity = "0.75";
+    svg.appendChild(path);
+    layer.appendChild(svg);
+    requestAnimationFrame(() => {
+      path.style.opacity = "0";
+    });
+    setTimeout(() => svg.remove(), 460);
+  }
+
   function applyCursor(name, x, y, event, clickSeq) {
     const gui = state.guis.get(name);
     const tile = grid.querySelector(`.tile[data-name="${CSS.escape(name)}"]`);
@@ -175,20 +200,66 @@
 
     const px = Math.max(0, Math.min(rect.width, (x / Math.max(1, gui.width)) * rect.width));
     const py = Math.max(0, Math.min(rect.height, (y / Math.max(1, gui.height)) * rect.height));
+    const prevX = typeof cursorEl._x === "number" ? cursorEl._x : px;
+    const prevY = typeof cursorEl._y === "number" ? cursorEl._y : py;
+    const dx = px - prevX;
+    const dy = py - prevY;
+    const dist = Math.hypot(dx, dy);
 
-    cursorEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+    cursorEl._x = px;
+    cursorEl._y = py;
     cursorEl.classList.add("visible");
+
+    const accent =
+      event === "scroll"
+        ? "#6366f1"
+        : event === "type" || event === "fill"
+          ? "#10b981"
+          : event === "key"
+            ? "#a78bfa"
+            : "#38bdf8";
+
+    if (dist > 6) {
+      const midX = (prevX + px) / 2;
+      const midY = (prevY + py) / 2;
+      const arc = Math.min(48, dist * 0.16) * (dx >= 0 ? -1 : 1);
+      const cx = midX + (-dy / dist) * arc;
+      const cy = midY + (dx / dist) * arc;
+      spawnTrail(layer, prevX, prevY, cx, cy, px, py, accent);
+      const startTime = performance.now();
+      const duration = Math.max(140, Math.min(360, 110 + dist * 0.4));
+      const token = (cursorEl._moveToken = (cursorEl._moveToken || 0) + 1);
+      const step = (now) => {
+        if (cursorEl._moveToken !== token) return;
+        const rawT = Math.min(1, (now - startTime) / duration);
+        const t = 1 - Math.pow(1 - rawT, 3);
+        const inv = 1 - t;
+        const curX = inv * inv * prevX + 2 * inv * t * cx + t * t * px;
+        const curY = inv * inv * prevY + 2 * inv * t * cy + t * t * py;
+        const tilt = Math.max(-10, Math.min(10, (dx / Math.max(80, dist)) * 10)) * (1 - rawT);
+        cursorEl.style.transform = `translate3d(${curX.toFixed(1)}px, ${curY.toFixed(1)}px, 0) rotate(${tilt.toFixed(1)}deg)`;
+        if (rawT < 1) requestAnimationFrame(step);
+        else cursorEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+      };
+      requestAnimationFrame(step);
+    } else {
+      cursorEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+    }
 
     clearTimeout(cursorEl._hideTimer);
     cursorEl._hideTimer = setTimeout(() => cursorEl.classList.remove("visible"), 4500);
 
     if (event === "click" || event === "right_click" || event === "double_click") {
-      const ripple = document.createElement("div");
-      ripple.className = "click-ripple";
-      ripple.style.left = `${px.toFixed(1)}px`;
-      ripple.style.top = `${py.toFixed(1)}px`;
-      layer.appendChild(ripple);
-      setTimeout(() => ripple.remove(), 420);
+      const spawn = () => {
+        const ripple = document.createElement("div");
+        ripple.className = "click-ripple";
+        ripple.style.left = `${px.toFixed(1)}px`;
+        ripple.style.top = `${py.toFixed(1)}px`;
+        layer.appendChild(ripple);
+        setTimeout(() => ripple.remove(), 460);
+      };
+      spawn();
+      if (event === "double_click") setTimeout(spawn, 150);
     }
   }
 
