@@ -172,3 +172,62 @@ def test_realtime_cursor_events_for_click_scroll_type_and_key(tmp_path):
     assert key_ev["key"] == "Return"
     scroll_ev = next(ev for ev in cursor_events if ev["event"] == "scroll_down")
     assert scroll_ev["direction"] == "down"
+
+
+def test_grounded_trycua_element_and_browser_endpoints(tmp_path):
+    client = _make_client(tmp_path)
+    assert client.post("/api/guis", json={"name": "cua-gui", "agent_id": "bot-1"}).status_code == 200
+
+    r_el = client.post(
+        "/api/guis/cua-gui/click",
+        json={"element_token": "s00000001:14", "agent_id": "bot-1"},
+    )
+    assert r_el.status_code == 200
+    assert r_el.json()["element_token"] == "s00000001:14"
+
+    r_val = client.post(
+        "/api/guis/cua-gui/set-value",
+        json={"element_token": "s00000001:11", "value": "2+5*10", "agent_id": "bot-1"},
+    )
+    assert r_val.status_code == 200
+    assert r_val.json()["value"] == "2+5*10"
+
+    r_steps = client.post(
+        "/api/guis/cua-gui/steps",
+        json={"steps": [{"tool": "click", "arguments": {"element_token": "s00000001:14"}}], "agent_id": "bot-1"},
+    )
+    assert r_steps.status_code == 200
+    assert r_steps.json()["steps"] == 1
+
+    r_ver = client.post(
+        "/api/guis/cua-gui/verify",
+        json={"expect": [{"element": {"exists": True, "selector": {"label_contains": "52"}}}]},
+    )
+    assert r_ver.status_code == 200
+    assert r_ver.json()["passed"] is True
+
+    r_parse = client.get("/api/guis/cua-gui/parse")
+    assert r_parse.status_code == 200
+    assert r_parse.json()["ok"] is True
+
+    r_bs = client.get("/api/guis/cua-gui/browser/state")
+    assert r_bs.status_code == 200
+    assert "page:" in r_bs.json()["summary"]
+
+    r_bc = client.post("/api/guis/cua-gui/browser/click", json={"ref": "p1:14", "agent_id": "bot-1"})
+    assert r_bc.status_code == 200
+    assert r_bc.json()["ref"] == "p1:14"
+
+    r_bt = client.post(
+        "/api/guis/cua-gui/browser/type",
+        json={"ref": "p1:14", "text": "hello", "enter": True, "agent_id": "bot-1"},
+    )
+    assert r_bt.status_code == 200
+    assert r_bt.json()["typed_chars"] == 5
+
+    r_bn = client.post(
+        "/api/guis/cua-gui/browser/navigate",
+        json={"url": "https://example.com", "agent_id": "bot-1"},
+    )
+    assert r_bn.status_code == 200
+    assert r_bn.json()["url"] == "https://example.com"
