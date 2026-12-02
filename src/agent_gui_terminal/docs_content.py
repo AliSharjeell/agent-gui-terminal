@@ -32,11 +32,13 @@ You are an external agent (Antigravity, Codex, Claude Code, Cursor, etc.) drivin
 4. **Shared logged-in sessions**:
    - All workers spawned with `--from-master` automatically inherit logged-in Chrome sessions from `master`.
    - If the human just logged into a new site inside your worker, you can sync those cookies back to `master` with `agui sync-back <gui-name>`.
-5. **Use both visual & structural CUA tools**:
-   - `agui shot <gui-name> -o screen.png` — capture screenshot (`1280x800` default).
-   - `agui state <gui-name>` — inspect open windows, cursor location, and `trycua` `cua-driver` tools.
+5. **Realtime Visual Observe -> Act -> Verify Loop (use both visual & structural CUA tools)**:
+   - Act **one visual step at a time** (do not chain blind `open` + `type` + `click` in one command).
+   - `agui open`, `agui click`, `agui type`, `agui key`, and `agui state` automatically print the focused `window:` geometry and live `--- screen ui ---` AT-SPI accessibility tree so you can read displayed text/values immediately (e.g. Calculator results).
+   - `agui open` waits for the launched app window to map and gain focus before returning.
+   - `agui shot <gui-name> -o screen.png` — capture a PNG screenshot (`1280x800` default) whenever visual layout inspection is needed.
    - `agui cua <gui-name> <tool-name> --args '{...}'` — invoke any native `trycua` `cua-driver` MCP tool directly on that GUI's `DISPLAY`.
-   - `agui click`, `agui move`, `agui drag`, `agui scroll`, `agui type`, `agui key`, `agui open` — deterministic CUA actions with smooth lightweight cursor glide.
+   - Always verify the updated screen state and report the actual observed result back to the user.
    - Browser-use / Playwright agents can also attach directly to the GUI's `cdp_url` (`http://127.0.0.1:<cdp_port>`).
 6. **Run & test apps inside the VM**:
    - `agui exec <gui-name> "npm run dev" --cwd /path/to/app --bg --agent <your-id>` — run dev servers or desktop GUI apps inside the VM's `DISPLAY` (Windows paths like `C:\proj` auto-translate on WSL2).
