@@ -557,7 +557,16 @@ class GuiOrchestrator:
             else:
                 cx, cy = cua_bridge.get_mouse_location(session.display)
             self._emit_cursor(name, cx, cy, "type", label=f'Type "{preview}"')
-            res = cua_bridge.type_text(session.display, text, delay_ms=max(18, delay_ms), enter=enter)
+            win_title = (active.get("title") or "").lower() if active else ""
+            # galculator flashes each GTK toggle button for ~200ms and ignores same-key presses during the flash.
+            min_repeat_ms = 240 if "galculator" in win_title else 0
+            res = cua_bridge.type_text(
+                session.display,
+                text,
+                delay_ms=max(18, delay_ms),
+                enter=enter,
+                min_repeat_ms=min_repeat_ms,
+            )
             if enter:
                 self._emit_cursor(name, cx, cy, "key", key="Return", label="Return")
             time.sleep(0.18)
