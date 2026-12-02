@@ -781,21 +781,33 @@ def _print_visual_feedback(data: dict[str, Any]) -> None:
 @app.command("click")
 def cmd_click(
     name: str = typer.Argument(...),
-    x: int = typer.Argument(...),
-    y: int = typer.Argument(...),
+    x: Optional[int] = typer.Argument(None, help="X pixel coordinate (omit when using --el)."),
+    y: Optional[int] = typer.Argument(None, help="Y pixel coordinate (omit when using --el)."),
+    element_token: Optional[str] = typer.Option(
+        None,
+        "--el",
+        "--element",
+        help="AT-SPI element token from --- screen ui --- (e.g. s00000001:14).",
+    ),
+    pid: Optional[int] = typer.Option(None, "--pid", help="Optional target window PID for --el."),
     button: str = typer.Option("left", "--button", "-b"),
     clicks: int = typer.Option(1, "--clicks", "-c"),
     agent: Optional[str] = typer.Option(None, "--agent", "-a"),
     instant: bool = typer.Option(False, "--instant"),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
-    """Click at (x, y) inside a mini-GUI."""
+    """Click an AT-SPI element by --el token or at (x, y) coordinates inside a mini-GUI."""
+    if not element_token and (x is None or y is None):
+        console.print("[red]Provide either (x y) coordinates or --el <snapshot_id>:<row>.[/red]")
+        raise typer.Exit(code=2)
     data = _api(
         "POST",
         f"/api/guis/{name}/click",
         json_body={
             "x": x,
             "y": y,
+            "element_token": element_token,
+            "pid": pid,
             "button": button,
             "clicks": clicks,
             "agent_id": _default_agent(agent),
@@ -805,8 +817,235 @@ def cmd_click(
     if json_out:
         _print_json(data)
     else:
-        console.print(f"clicked {name} ({button} x{clicks}) at ({x}, {y})")
+        target = element_token if element_token else f"({x}, {y})"
+        console.print(f"clicked {name} ({button} x{clicks}) -> {target}")
+        if data.get("detail"):
+            console.print(f"[dim]{data['detail']}[/dim]")
         _print_visual_feedback(data)
+
+
+@app.command("set-value")
+def cmd_set_value(
+    name: str = typer.Argument(...),
+    element_token: str = typer.Argument(..., help="AT-SPI element token (e.g. s00000001:11)."),
+    value: str = typer.Argument(..., help="Exact text value to set."),
+    pid: Optional[int] = typer.Option(None, "--pid"),
+    agent: Optional[str] = typer.Option(None, "--agent", "-a"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Atomically set an AT-SPI text/input element value via trycua cua-driver."""
+    data = _api(
+        "POST",
+        f"/api/guis/{name}/set-value",
+        json_body={
+            "element_token": element_token,
+            "value": value,
+            "pid": pid,
+            "agent_id": _default_agent(agent),
+        },
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        console.print(f"set-value {element_token} in {name}")
+        _print_visual_feedback(data)
+
+
+@app.command("steps")
+def cmd_steps(
+    name: str = typer.Argument(...),
+    steps_json: str = typer.Argument(..., help="JSON array of trycua run_steps actions."),
+    observe_json: Optional[str] = typer.Option(None, "--observe", help="Optional JSON observe spec."),
+    agent: Optional[str] = typer.Option(None, "--agent", "-a"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Execute a multi-step atomic trycua run_steps sequence in one call."""
+    steps = json.loads(steps_json)
+    observe = json.loads(observe_json) if observe_json else None
+    data = _api(
+        "POST",
+        f"/api/guis/{name}/steps",
+        json_body={"steps": steps, "observe": observe, "agent_id": _default_agent(agent)},
+        timeout=45.0,
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        if data.get("detail"):
+            typer.echo(data["detail"])
+        _print_visual_feedback(data)
+
+
+@app.command("verify")
+def cmd_verify(
+    name: str = typer.Argument(...),
+    expect_json: str = typer.Argument(..., help="JSON array of trycua verify_state predicates."),
+    pid: Optional[int] = typer.Option(None, "--pid"),
+    window_id: Optional[int] = typer.Option(None, "--window-id"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Deterministically verify UI predicates against the focused window via trycua."""
+    expect = json.loads(expect_json)
+    data = _api(
+        "POST",
+        f"/api/guis/{name}/verify",
+        json_body={"expect": expect, "pid": pid, "window_id": window_id},
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        status = "[green]PASSED[/green]" if data.get("passed") else "[red]FAILED[/red]"
+        console.print(f"verify {name}: {status}")
+        if data.get("detail"):
+            typer.echo(data["detail"])
+
+
+@app.command("zoom")
+def cmd_zoom(
+    name: str = typer.Argument(...),
+    x1: float = typer.Argument(...),
+    y1: float = typer.Argument(...),
+    x2: float = typer.Argument(...),
+    y2: float = typer.Argument(...),
+    output: Path = typer.Option(Path("zoom.jpg"), "--out", "-o"),
+    pid: Optional[int] = typer.Option(None, "--pid"),
+    window_id: Optional[int] = typer.Option(None, "--window-id"),
+) -> None:
+    """Capture a padded high-clarity crop of a region for visual inspection."""
+    _ensure_daemon()
+    resp = httpx.post(
+        f"{DAEMON_URL}/api/guis/{name}/zoom",
+        json={"x1": x1, "y1": y1, "x2": x2, "y2": y2, "pid": pid, "window_id": window_id},
+        timeout=20.0,
+    )
+    if resp.status_code != 200:
+        console.print(f"[red]Zoom failed ({resp.status_code}):[/red] {resp.text}")
+        raise typer.Exit(code=1)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(resp.content)
+    console.print(f"saved {output.resolve()} ({len(resp.content)} bytes)")
+
+
+@app.command("parse")
+def cmd_parse(
+    name: str = typer.Argument(...),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Parse desktop screenshot into text and icon visual regions via trycua."""
+    data = _api("GET", f"/api/guis/{name}/parse", timeout=30.0)
+    if json_out:
+        _print_json(data)
+    else:
+        if data.get("detail"):
+            typer.echo(data["detail"])
+        else:
+            _print_json(data)
+
+
+@app.command("browser-state")
+def cmd_browser_state(
+    name: str = typer.Argument(...),
+    query: Optional[str] = typer.Option(None, "--query", "-q", help="Optional semantic filter query."),
+    max_refs: int = typer.Option(60, "--max-refs", help="Max interactive refs to print."),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Inspect Chrome tab via trycua semantic_v2 and print typed interactive refs (p1:0, p1:14, ...)."""
+    data = _api(
+        "GET",
+        f"/api/guis/{name}/browser/state",
+        params={"query": query, "max_refs": max_refs},
+        timeout=25.0,
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        if data.get("summary"):
+            typer.echo(data["summary"])
+        else:
+            typer.echo(data.get("detail") or "")
+
+
+@app.command("browser-click")
+def cmd_browser_click(
+    name: str = typer.Argument(...),
+    ref: str = typer.Argument(..., help="Semantic browser ref from browser-state (e.g. p1:14)."),
+    agent: Optional[str] = typer.Option(None, "--agent", "-a"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Click a semantic_v2 browser ref inside the mini-GUI's Chrome tab."""
+    data = _api(
+        "POST",
+        f"/api/guis/{name}/browser/click",
+        json_body={"ref": ref, "agent_id": _default_agent(agent)},
+        timeout=25.0,
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        console.print(f"browser-click {ref} in {name}")
+        if data.get("detail"):
+            console.print(f"[dim]{data['detail']}[/dim]")
+        if data.get("summary"):
+            typer.echo("--- browser ui ---")
+            typer.echo(data["summary"])
+            typer.echo("--- end browser ---")
+
+
+@app.command("browser-type")
+def cmd_browser_type(
+    name: str = typer.Argument(...),
+    ref: str = typer.Argument(..., help="Semantic browser input ref (e.g. p1:14)."),
+    text: str = typer.Argument(..., help="Text to type into the ref."),
+    replace: bool = typer.Option(False, "--replace", help="Select and replace existing field text."),
+    enter: bool = typer.Option(False, "--enter", help="Press Return after typing."),
+    agent: Optional[str] = typer.Option(None, "--agent", "-a"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Type into a semantic_v2 browser input ref inside the mini-GUI's Chrome tab."""
+    data = _api(
+        "POST",
+        f"/api/guis/{name}/browser/type",
+        json_body={
+            "ref": ref,
+            "text": text,
+            "replace": replace,
+            "enter": enter,
+            "agent_id": _default_agent(agent),
+        },
+        timeout=25.0,
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        console.print(f"browser-type {len(text)} chars -> {ref} in {name}")
+        if data.get("summary"):
+            typer.echo("--- browser ui ---")
+            typer.echo(data["summary"])
+            typer.echo("--- end browser ---")
+
+
+@app.command("browser-nav")
+def cmd_browser_nav(
+    name: str = typer.Argument(...),
+    url: str = typer.Argument(..., help="Destination http(s) URL."),
+    agent: Optional[str] = typer.Option(None, "--agent", "-a"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Navigate the mini-GUI's bound Chrome tab to a new URL and return updated semantic_v2 refs."""
+    data = _api(
+        "POST",
+        f"/api/guis/{name}/browser/navigate",
+        json_body={"url": url, "agent_id": _default_agent(agent)},
+        timeout=25.0,
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        console.print(f"browser-nav {url} in {name}")
+        if data.get("summary"):
+            typer.echo("--- browser ui ---")
+            typer.echo(data["summary"])
+            typer.echo("--- end browser ---")
 
 
 @app.command("drag")
