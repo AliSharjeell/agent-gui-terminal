@@ -138,3 +138,33 @@ def test_exec_and_logs_enforce_leasing(tmp_path):
     r_logs = client.get("/api/guis/app-vm/logs")
     assert r_logs.status_code == 200
     assert r_logs.json()["session"] == "app-vm"
+
+
+def test_realtime_cursor_events_for_click_scroll_type_and_key(tmp_path):
+    store = StateStore(tmp_path / "state.json", tmp_path / "state.lock")
+    bus = EventBus()
+    queue = bus.subscribe()
+    orch = GuiOrchestrator(store=store, events=bus, dry_run=True)
+    client = TestClient(create_app(orchestrator=orch))
+
+    client.post("/api/guis", json={"name": "live-gui", "agent_id": "bot-1"})
+    assert client.post("/api/guis/live-gui/click", json={"x": 300, "y": 240, "agent_id": "bot-1"}).status_code == 200
+    assert client.post("/api/guis/live-gui/scroll", json={"delta_y": -4, "agent_id": "bot-1"}).status_code == 200
+    assert client.post("/api/guis/live-gui/type", json={"text": "2+5*10", "enter": True, "agent_id": "bot-1"}).status_code == 200
+    assert client.post("/api/guis/live-gui/key", json={"keys": "Return", "agent_id": "bot-1"}).status_code == 200
+
+    cursor_events = []
+    while not queue.empty():
+        ev = queue.get_nowait()
+        if ev.get("type") == "cursor":
+            cursor_events.append(ev)
+
+    kinds = [ev["event"] for ev in cursor_events]
+    assert "click" in kinds
+    assert "scroll_down" in kinds
+    assert "type" in kinds
+    assert "key" in kinds
+    key_ev = next(ev for ev in cursor_events if ev["event"] == "key")
+    assert key_ev["key"] == "Return"
+    scroll_ev = next(ev for ev in cursor_events if ev["event"] == "scroll_down")
+    assert scroll_ev["direction"] == "down"
