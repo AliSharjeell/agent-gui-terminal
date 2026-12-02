@@ -750,3 +750,507 @@ def call_cua_driver_tool(
     """Invoke any native trycua `cua-driver` MCP tool over the persistent per-GUI session."""
     session = _cua_pool.get(display, dbus_address)
     return session.call_tool(tool_name, arguments or {}, timeout=timeout)
+
+
+def _extract_cua_image_bytes(resp: dict[str, Any] | None) -> bytes | None:
+    if not isinstance(resp, dict):
+        return None
+    content = resp.get("result", {}).get("content")
+    if not isinstance(content, list):
+        return None
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "image" and isinstance(item.get("data"), str):
+            try:
+                return base64.b64decode(item["data"])
+            except Exception:
+                continue
+    return None
+
+
+def _is_cua_error(resp: dict[str, Any] | None) -> bool:
+    if not isinstance(resp, dict):
+        return True
+    if "error" in resp:
+        return True
+    res = resp.get("result")
+    return isinstance(res, dict) and bool(res.get("isError"))
+
+
+def cua_click_element(
+    display: str,
+    dbus_address: str | None,
+    element_token: str,
+    *,
+    pid: int | None = None,
+    button: str = "left",
+    count: int = 1,
+    session_name: str | None = None,
+) -> dict[str, Any]:
+    """Click a native AT-SPI element by `<snapshot_id>:<row>` token via trycua cua-driver."""
+    target_pid = pid
+    if not target_pid:
+        active = get_active_window(display)
+        if active and active.get("pid"):
+            target_pid = int(active["pid"])
+    args: dict[str, Any] = {
+        "element_token": element_token,
+        "button": button,
+        "count": max(1, min(3, int(count))),
+        "delivery_mode": "foreground",
+    }
+    if target_pid:
+        args["pid"] = target_pid
+    if session_name:
+        args["session"] = session_name
+    resp = call_cua_driver_tool(display, dbus_address, "click", args)
+    text = extract_cua_text(resp)
+    sc = extract_cua_structured(resp)
+    if _is_cua_error(resp):
+        raise RuntimeError(text or str(resp.get("error") or "cua click failed"))
+    out: dict[str, Any] = {
+        "element_token": element_token,
+        "button": button,
+        "count": count,
+        "detail": text,
+    }
+    sp = sc.get("screen_point") or sc.get("point")
+    if isinstance(sp, dict) and "x" in sp and "y" in sp:
+        out["x"] = int(sp["x"])
+        out["y"] = int(sp["y"])
+    elif isinstance(sp, (list, tuple)) and len(sp) >= 2:
+        out["x"] = int(sp[0])
+        out["y"] = int(sp[1])
+    if sc:
+        out["structured"] = sc
+    return out
+
+
+def cua_set_value(
+    display: str,
+    dbus_address: str | None,
+    element_token: str,
+    value: str,
+    *,
+    pid: int | None = None,
+    session_name: str | None = None,
+) -> dict[str, Any]:
+    """Set the value of an AT-SPI input element directly by `element_token` via trycua."""
+    target_pid = pid
+    if not target_pid:
+        active = get_active_window(display)
+        if active and active.get("pid"):
+            target_pid = int(active["pid"])
+    args: dict[str, Any] = {
+        "element_token": element_token,
+        "value": value,
+        "delivery_mode": "foreground",
+    }
+    if target_pid:
+        args["pid"] = target_pid
+    if session_name:
+        args["session"] = session_name
+    resp = call_cua_driver_tool(display, dbus_address, "set_value", args)
+    text = extract_cua_text(resp)
+    if _is_cua_error(resp):
+        raise RuntimeError(text or str(resp.get("error") or "cua set_value failed"))
+    return {"element_token": element_token, "value": value, "detail": text}
+
+
+def cua_run_steps(
+    display: str,
+    dbus_address: str | None,
+    steps: list[dict[str, Any]],
+    *,
+    observe: dict[str, Any] | None = None,
+    session_name: str | None = None,
+) -> dict[str, Any]:
+    """Execute a multi-step atomic trycua `run_steps` plan in one round-trip."""
+    args: dict[str, Any] = {"steps": steps}
+    if observe is not None:
+        args["observe"] = observe
+    if session_name:
+        args["session"] = session_name
+    resp = call_cua_driver_tool(display, dbus_address, "run_steps", args, timeout=30.0)
+    text = extract_cua_text(resp)
+    sc = extract_cua_structured(resp)
+    if _is_cua_error(resp):
+        raise RuntimeError(text or str(resp.get("error") or "cua run_steps failed"))
+    return {"detail": text, "structured": sc}
+
+
+def cua_verify_state(
+    display: str,
+    dbus_address: str | None,
+    expect: list[dict[str, Any]],
+    *,
+    pid: int | None = None,
+    window_id: int | None = None,
+    session_name: str | None = None,
+) -> dict[str, Any]:
+    """Deterministically verify UI predicates against the focused window via trycua `verify_state`."""
+    active = get_active_window(display)
+    target_pid = pid or (int(active["pid"]) if active and active.get("pid") else None)
+    target_wid = window_id
+    if target_wid is None and active and active.get("window_id"):
+        raw_wid = str(active["window_id"])
+        target_wid = int(raw_wid, 16) if raw_wid.startswith("0x") else int(raw_wid)
+    args: dict[str, Any] = {"expect": expect}
+    if target_pid:
+        args["pid"] = target_pid
+    if target_wid:
+        args["window_id"] = target_wid
+    if session_name:
+        args["session"] = session_name
+    resp = call_cua_driver_tool(display, dbus_address, "verify_state", args)
+    text = extract_cua_text(resp)
+    sc = extract_cua_structured(resp)
+    return {
+        "passed": not _is_cua_error(resp) and sc.get("status", "ok") != "failed",
+        "detail": text,
+        "structured": sc,
+    }
+
+
+def cua_zoom_bytes(
+    display: str,
+    dbus_address: str | None,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    *,
+    pid: int | None = None,
+    window_id: int | None = None,
+    session_name: str | None = None,
+) -> bytes:
+    """Capture a padded high-clarity crop of a region via trycua `zoom` (with scrot crop fallback)."""
+    if find_cua_driver() and window_id is not None:
+        try:
+            args: dict[str, Any] = {
+                "window_id": int(window_id),
+                "x1": float(x1),
+                "y1": float(y1),
+                "x2": float(x2),
+                "y2": float(y2),
+            }
+            if pid:
+                args["pid"] = int(pid)
+            if session_name:
+                args["session"] = session_name
+            resp = call_cua_driver_tool(display, dbus_address, "zoom", args)
+            img_bytes = _extract_cua_image_bytes(resp)
+            if img_bytes:
+                return img_bytes
+        except Exception:
+            pass
+
+    raw = screenshot_bytes(display, fmt="png")
+    img = Image.open(BytesIO(raw))
+    left = min(x1, x2)
+    right = max(x1, x2)
+    top = min(y1, y2)
+    bottom = max(y1, y2)
+    pad_x = max(12.0, (right - left) * 0.2)
+    pad_y = max(12.0, (bottom - top) * 0.2)
+    box = (
+        max(0, int(round(left - pad_x))),
+        max(0, int(round(top - pad_y))),
+        min(img.width, int(round(right + pad_x))),
+        min(img.height, int(round(bottom + pad_y))),
+    )
+    if box[2] <= box[0] or box[3] <= box[1]:
+        box = (0, 0, img.width, img.height)
+    cropped = img.crop(box)
+    out = BytesIO()
+    cropped.convert("RGB").save(out, format="JPEG", quality=88, optimize=True)
+    return out.getvalue()
+
+
+def cua_parse_visual_regions(
+    display: str,
+    dbus_address: str | None,
+    *,
+    session_name: str | None = None,
+) -> dict[str, Any]:
+    """Capture desktop state and parse text/icon visual regions via trycua `parse_visual_regions`."""
+    ds_args: dict[str, Any] = {}
+    if session_name:
+        ds_args["session"] = session_name
+    ds_resp = call_cua_driver_tool(display, dbus_address, "get_desktop_state", ds_args)
+    ds_sc = extract_cua_structured(ds_resp)
+    ds_text = extract_cua_text(ds_resp)
+    capture_id = ds_sc.get("capture_id")
+    if not capture_id:
+        m = re.search(r"capture_id[=:\s\"']+(c[0-9a-zA-Z_-]+)", ds_text)
+        capture_id = m.group(1) if m else None
+    if not capture_id:
+        return {"detail": ds_text, "structured": ds_sc, "regions": None}
+    pr_args: dict[str, Any] = {"capture_id": capture_id}
+    if session_name:
+        pr_args["session"] = session_name
+    pr_resp = call_cua_driver_tool(display, dbus_address, "parse_visual_regions", pr_args, timeout=25.0)
+    return {
+        "capture_id": capture_id,
+        "detail": extract_cua_text(pr_resp),
+        "structured": extract_cua_structured(pr_resp),
+    }
+
+
+def _find_browser_window(display: str) -> dict[str, Any] | None:
+    """Locate the running Chrome/Chromium window inside the mini-GUI."""
+    windows = list_windows(display)
+    for w in reversed(windows):
+        title = (w.get("title") or "").lower()
+        if any(tok in title for tok in ("chrome", "chromium", "brave", "edge")):
+            return w
+    return None
+
+
+def format_browser_semantic_v2(
+    structured: dict[str, Any],
+    *,
+    max_refs: int = 60,
+    max_content: int = 18,
+) -> str:
+    """Format trycua `semantic_v2` browser snapshot into compact, actionable LLM lines."""
+    page = structured.get("page") or {}
+    lines: list[str] = []
+    if page.get("title") or page.get("url"):
+        lines.append(f"page: {page.get('title', '')} | {page.get('url', '')}")
+
+    refs = structured.get("refs") or []
+    actionable: list[str] = []
+    for item in refs:
+        if not isinstance(item, dict):
+            continue
+        name = (item.get("name") or "").strip()
+        val = item.get("value")
+        role = (item.get("role") or "").strip()
+        ref = item.get("ref") or ""
+        if not ref:
+            continue
+        # Skip anonymous wrapper divs unless they carry a value or input role
+        if not name and not val and role in ("generic", "none", "group", "section", ""):
+            continue
+        actions = item.get("actions") or []
+        vis = item.get("visibility") or ""
+        vis_tag = "" if vis == "in_viewport" else f" ({vis})" if vis else ""
+        val_tag = f' value="{str(val)[:60]}"' if val not in (None, "") else ""
+        act_tag = f" [{','.join(actions)}]" if actions else ""
+        actionable.append(f'  [{ref}] {role} "{name[:80]}"{val_tag}{act_tag}{vis_tag}')
+        if len(actionable) >= max_refs:
+            break
+
+    if actionable:
+        lines.append(f"interactive refs ({len(actionable)}/{len(refs)}):")
+        lines.extend(actionable)
+
+    content_refs = structured.get("content_refs") or []
+    content_lines: list[str] = []
+    for item in content_refs:
+        if not isinstance(item, dict):
+            continue
+        name = (item.get("name") or "").strip()
+        role = (item.get("role") or "").strip()
+        if not name or role in ("rootwebarea", "generic"):
+            continue
+        content_lines.append(f"  - ({role}) {name[:120]}")
+        if len(content_lines) >= max_content:
+            break
+
+    if content_lines:
+        lines.append("visible content:")
+        lines.extend(content_lines)
+
+    return "\n".join(lines)
+
+
+def cua_browser_bind(
+    display: str,
+    dbus_address: str | None,
+    *,
+    session_name: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Attach trycua's CDP browser tools to the mini-GUI's running Chrome window and cache target/tab IDs."""
+    session = _cua_pool.get(display, dbus_address)
+    if not force and session.browser_binding and session.browser_binding.get("target_id") and session.browser_binding.get("tab_id"):
+        return session.browser_binding
+
+    win = _find_browser_window(display)
+    if not win:
+        raise RuntimeError("No Chrome/Chromium window found in this mini-GUI. Open a URL first with 'agui open <name> --url ...'.")
+
+    pid = int(win["pid"])
+    raw_wid = str(win["window_id"])
+    window_id = int(raw_wid, 16) if raw_wid.startswith("0x") else int(raw_wid)
+    sess_label = session_name or display
+
+    prep_resp = session.call_tool(
+        "browser_prepare",
+        {
+            "pid": pid,
+            "window_id": window_id,
+            "strategy": {"kind": "existing_profile"},
+            "session": sess_label,
+        },
+        timeout=15.0,
+    )
+    if _is_cua_error(prep_resp):
+        raise RuntimeError(extract_cua_text(prep_resp) or "browser_prepare failed")
+
+    bind_resp = session.call_tool(
+        "get_browser_state",
+        {"pid": pid, "window_id": window_id, "session": sess_label},
+        timeout=15.0,
+    )
+    if _is_cua_error(bind_resp):
+        raise RuntimeError(extract_cua_text(bind_resp) or "get_browser_state bind failed")
+
+    sc = extract_cua_structured(bind_resp)
+    target_id = sc.get("target_id")
+    tabs = sc.get("tabs") or []
+    active_tab = next((t for t in tabs if isinstance(t, dict) and t.get("active")), None) or (tabs[0] if tabs else None)
+    tab_id = active_tab.get("tab_id") if isinstance(active_tab, dict) else None
+    if not target_id or not tab_id:
+        raise RuntimeError(f"Could not resolve browser target_id/tab_id: {extract_cua_text(bind_resp)}")
+
+    binding = {
+        "pid": pid,
+        "window_id": window_id,
+        "target_id": target_id,
+        "tab_id": tab_id,
+        "tabs": tabs,
+        "session": sess_label,
+    }
+    session.browser_binding = binding
+    return binding
+
+
+def cua_browser_state(
+    display: str,
+    dbus_address: str | None,
+    *,
+    session_name: str | None = None,
+    query: str | None = None,
+    max_refs: int = 60,
+) -> dict[str, Any]:
+    """Capture a `semantic_v2` interactive browser snapshot with typed DOM refs via trycua."""
+    session = _cua_pool.get(display, dbus_address)
+    for attempt in range(2):
+        binding = cua_browser_bind(display, dbus_address, session_name=session_name, force=(attempt > 0))
+        args: dict[str, Any] = {
+            "target_id": binding["target_id"],
+            "tab_id": binding["tab_id"],
+            "snapshot_format": "semantic_v2",
+            "session": binding["session"],
+        }
+        if query:
+            args["query"] = query
+        resp = session.call_tool("get_browser_state", args, timeout=18.0)
+        if _is_cua_error(resp):
+            if attempt == 0:
+                session.browser_binding = None
+                continue
+            raise RuntimeError(extract_cua_text(resp) or "get_browser_state failed")
+        sc = extract_cua_structured(resp)
+        return {
+            "target_id": binding["target_id"],
+            "tab_id": binding["tab_id"],
+            "tabs": binding["tabs"],
+            "page": sc.get("page") or {},
+            "refs_count": len(sc.get("refs") or []),
+            "content_refs_count": len(sc.get("content_refs") or []),
+            "summary": format_browser_semantic_v2(sc, max_refs=max_refs),
+            "detail": extract_cua_text(resp),
+        }
+    raise RuntimeError("get_browser_state failed")
+
+
+def cua_browser_click(
+    display: str,
+    dbus_address: str | None,
+    ref: str,
+    *,
+    session_name: str | None = None,
+) -> dict[str, Any]:
+    """Click a `semantic_v2` browser ref (e.g. `p1:14`) inside the mini-GUI's Chrome tab."""
+    session = _cua_pool.get(display, dbus_address)
+    binding = cua_browser_bind(display, dbus_address, session_name=session_name)
+    resp = session.call_tool(
+        "browser_click",
+        {
+            "target_id": binding["target_id"],
+            "tab_id": binding["tab_id"],
+            "ref": ref,
+            "delivery_mode": "foreground",
+            "session": binding["session"],
+        },
+        timeout=18.0,
+    )
+    text = extract_cua_text(resp)
+    sc = extract_cua_structured(resp)
+    if _is_cua_error(resp):
+        raise RuntimeError(text or "browser_click failed")
+    return {"ref": ref, "detail": text, "structured": sc}
+
+
+def cua_browser_type(
+    display: str,
+    dbus_address: str | None,
+    ref: str,
+    text_value: str,
+    *,
+    replace: bool = False,
+    enter: bool = False,
+    session_name: str | None = None,
+) -> dict[str, Any]:
+    """Type into a `semantic_v2` browser ref (e.g. search box `p1:14`) via trycua `browser_type`."""
+    session = _cua_pool.get(display, dbus_address)
+    binding = cua_browser_bind(display, dbus_address, session_name=session_name)
+    resp = session.call_tool(
+        "browser_type",
+        {
+            "target_id": binding["target_id"],
+            "tab_id": binding["tab_id"],
+            "ref": ref,
+            "text": text_value,
+            "replace": replace,
+            "mode": "keystrokes",
+            "delivery_mode": "foreground",
+            "session": binding["session"],
+        },
+        timeout=18.0,
+    )
+    detail = extract_cua_text(resp)
+    if _is_cua_error(resp):
+        raise RuntimeError(detail or "browser_type failed")
+    if enter:
+        press_key(display, "Return")
+    return {"ref": ref, "typed_chars": len(text_value), "enter": enter, "detail": detail}
+
+
+def cua_browser_navigate(
+    display: str,
+    dbus_address: str | None,
+    url: str,
+    *,
+    session_name: str | None = None,
+) -> dict[str, Any]:
+    """Navigate the bound Chrome tab to a new URL via trycua `browser_navigate`."""
+    session = _cua_pool.get(display, dbus_address)
+    binding = cua_browser_bind(display, dbus_address, session_name=session_name)
+    resp = session.call_tool(
+        "browser_navigate",
+        {
+            "target_id": binding["target_id"],
+            "tab_id": binding["tab_id"],
+            "url": url,
+            "session": binding["session"],
+        },
+        timeout=20.0,
+    )
+    detail = extract_cua_text(resp)
+    if _is_cua_error(resp):
+        raise RuntimeError(detail or "browser_navigate failed")
+    return {"url": url, "detail": detail}
