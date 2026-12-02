@@ -116,6 +116,10 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
             return HTMLResponse("<html><body>agent-gui-terminal daemon running</body></html>")
         return HTMLResponse(index_path.read_text(encoding="utf-8"))
 
+    @app.get("/api/ping")
+    def ping() -> dict[str, Any]:
+        return {"ok": True, "version": __version__}
+
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         sessions = orch.list_sessions()
