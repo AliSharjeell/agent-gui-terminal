@@ -925,6 +925,33 @@ class GuiOrchestrator:
             engine = browser or session.browser_engine or ("chrome-lite" if session.lite else "chrome")
             if engine in ("auto", "none"):
                 engine = "chrome-lite" if session.lite else "chrome"
+
+            if engine in ("chrome", "chrome-lite") and display_mgr._port_open("127.0.0.1", session.cdp_port):
+                try:
+                    cua_bridge.cua_browser_navigate(
+                        session.display,
+                        session.dbus_address,
+                        url,
+                        session_name=session.name,
+                    )
+                    for w in reversed(cua_bridge.list_windows(session.display)):
+                        if self._is_browser_window(w):
+                            cua_bridge.focus_window(session.display, str(w["window_id"]))
+                            break
+                    self.store.update_active_app(name, url)
+                    self.events.publish("session_updated", {"session": self.store.get(name).to_public_dict()})
+                    time.sleep(0.35)
+                    return {
+                        "ok": True,
+                        "name": name,
+                        "opened": url,
+                        "browser": engine,
+                        "reused_browser": True,
+                        **self._collect_visual_feedback(session),
+                    }
+                except Exception:
+                    pass
+
             pid = display_mgr.launch_browser(
                 session_name=session.name,
                 display=session.display,
@@ -939,6 +966,8 @@ class GuiOrchestrator:
             )
             self.store.update_active_app(name, url)
             win = cua_bridge.wait_for_new_window(session.display, before_ids, timeout_s=3.0)
+            if engine in ("chrome", "chrome-lite"):
+                display_mgr._wait_for_port("127.0.0.1", session.cdp_port, timeout=2.5)
             if win:
                 cua_bridge.move_mouse(
                     session.display,
