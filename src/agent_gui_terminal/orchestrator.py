@@ -307,6 +307,7 @@ class GuiOrchestrator:
 
             raise LeaseConflictError(name, session.lease.agent_id, agent_id)
         if not self.dry_run:
+            cua_bridge.close_cua_session(session.display)
             display_mgr.stop_virtual_desktop(session.pids, session.display_num)
         self.store.delete(name)
         self.events.publish("session_stopped", {"name": name})
@@ -439,15 +440,51 @@ class GuiOrchestrator:
     def click(
         self,
         name: str,
-        x: int,
-        y: int,
+        x: int | None = None,
+        y: int | None = None,
         *,
         button: str = "left",
         clicks: int = 1,
+        element_token: str | None = None,
+        pid: int | None = None,
         agent_id: str | None = None,
         smooth: bool = True,
     ) -> dict[str, Any]:
-        session = self.store.assert_and_touch_lease(name, agent_id, f"click({x},{y})")
+        action_desc = f"click({element_token})" if element_token else f"click({x},{y})"
+        session = self.store.assert_and_touch_lease(name, agent_id, action_desc)
+        ev_name = "right_click" if button == "right" else ("double_click" if clicks >= 2 else "click")
+
+        if element_token:
+            if self.dry_run:
+                cx, cy = session.width // 2, session.height // 2
+                self._emit_cursor(name, cx, cy, ev_name, label=f"Click {element_token}")
+                return {
+                    "ok": True,
+                    "name": name,
+                    "element_token": element_token,
+                    "button": button,
+                    "clicks": clicks,
+                    "event": ev_name,
+                }
+            res = cua_bridge.cua_click_element(
+                session.display,
+                session.dbus_address,
+                element_token,
+                pid=pid,
+                button=button,
+                count=clicks,
+                session_name=session.name,
+            )
+            active = cua_bridge.get_active_window(session.display)
+            cx = int(res.get("x") or (active.get("center_x") if active else session.width // 2))
+            cy = int(res.get("y") or (active.get("center_y") if active else session.height // 2))
+            self._emit_cursor(name, cx, cy, ev_name, label=f"Click {element_token}")
+            time.sleep(0.14)
+            return {"ok": True, "name": name, **res, **self._collect_visual_feedback(session)}
+
+        if x is None or y is None:
+            raise ValueError("Provide either (x, y) coordinates or an element_token.")
+
         if not self.dry_run:
             res = cua_bridge.click(
                 session.display,
@@ -466,9 +503,256 @@ class GuiOrchestrator:
             )
             time.sleep(0.14)
         else:
-            self._emit_cursor(name, x, y, "click", label=f"Click ({x}, {y})")
-            res = {"x": x, "y": y, "button": button, "clicks": clicks, "event": "click"}
+            self._emit_cursor(name, x, y, ev_name, label=f"Click ({x}, {y})")
+            res = {"x": x, "y": y, "button": button, "clicks": clicks, "event": ev_name}
         return {"ok": True, "name": name, **res, **self._collect_visual_feedback(session)}
+
+    def set_value(
+        self,
+        name: str,
+        element_token: str,
+        value: str,
+        *,
+        pid: int | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"set_value({element_token})")
+        preview = value.strip().replace("\n", " ")[:24]
+        if self.dry_run:
+            self._emit_cursor(name, session.width // 2, session.height // 2, "fill", label=f'Fill "{preview}"')
+            return {"ok": True, "name": name, "element_token": element_token, "value": value}
+        active = cua_bridge.get_active_window(session.display)
+        cx = int(active.get("center_x") if active else session.width // 2)
+        cy = int(active.get("center_y") if active else session.height // 2)
+        self._emit_cursor(name, cx, cy, "fill", label=f'Fill "{preview}"')
+        res = cua_bridge.cua_set_value(
+            session.display,
+            session.dbus_address,
+            element_token,
+            value,
+            pid=pid,
+            session_name=session.name,
+        )
+        time.sleep(0.12)
+        return {"ok": True, "name": name, **res, **self._collect_visual_feedback(session)}
+
+    def run_steps(
+        self,
+        name: str,
+        steps: list[dict[str, Any]],
+        *,
+        observe: dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"run_steps({len(steps)})")
+        if self.dry_run:
+            self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label=f"Run {len(steps)} steps")
+            return {"ok": True, "name": name, "steps": len(steps), "dry_run": True}
+        self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label=f"Run {len(steps)} steps")
+        res = cua_bridge.cua_run_steps(
+            session.display,
+            session.dbus_address,
+            steps,
+            observe=observe,
+            session_name=session.name,
+        )
+        return {"ok": True, "name": name, **res, **self._collect_visual_feedback(session)}
+
+    def verify_state(
+        self,
+        name: str,
+        expect: list[dict[str, Any]],
+        *,
+        pid: int | None = None,
+        window_id: int | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.get(name)
+        self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label="Verifying UI")
+        if self.dry_run:
+            return {"ok": True, "name": name, "passed": True, "expect": expect, "dry_run": True}
+        res = cua_bridge.cua_verify_state(
+            session.display,
+            session.dbus_address,
+            expect,
+            pid=pid,
+            window_id=window_id,
+            session_name=session.name,
+        )
+        return {"ok": True, "name": name, **res}
+
+    def zoom_region(
+        self,
+        name: str,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        *,
+        pid: int | None = None,
+        window_id: int | None = None,
+    ) -> bytes:
+        session = self.store.get(name)
+        cx = int(round((x1 + x2) / 2))
+        cy = int(round((y1 + y2) / 2))
+        self._emit_cursor(name, cx, cy, "inspect", label="Zooming region")
+        return cua_bridge.cua_zoom_bytes(
+            session.display,
+            session.dbus_address,
+            x1,
+            y1,
+            x2,
+            y2,
+            pid=pid,
+            window_id=window_id,
+            session_name=session.name,
+        )
+
+    def parse_screen(self, name: str) -> dict[str, Any]:
+        session = self.store.get(name)
+        self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label="Parsing screen")
+        if self.dry_run:
+            return {"ok": True, "name": name, "capture_id": "c_dry_run", "detail": "dry_run", "dry_run": True}
+        res = cua_bridge.cua_parse_visual_regions(
+            session.display,
+            session.dbus_address,
+            session_name=session.name,
+        )
+        return {"ok": True, "name": name, **res}
+
+    def browser_state(
+        self,
+        name: str,
+        *,
+        query: str | None = None,
+        max_refs: int = 60,
+    ) -> dict[str, Any]:
+        session = self.store.get(name)
+        self._emit_cursor(name, session.width // 2, 48, "inspect", label="Inspecting browser DOM")
+        if self.dry_run:
+            return {
+                "ok": True,
+                "name": name,
+                "page": {"title": "Dry Run", "url": "about:blank"},
+                "summary": "page: Dry Run | about:blank",
+                "refs_count": 0,
+                "content_refs_count": 0,
+                "dry_run": True,
+            }
+        res = cua_bridge.cua_browser_state(
+            session.display,
+            session.dbus_address,
+            session_name=session.name,
+            query=query,
+            max_refs=max_refs,
+        )
+        return {"ok": True, "name": name, **res}
+
+    def browser_click(
+        self,
+        name: str,
+        ref: str,
+        *,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"browser_click({ref})")
+        if self.dry_run:
+            self._emit_cursor(name, session.width // 2, session.height // 2, "click", label=f"Click {ref}")
+            return {"ok": True, "name": name, "ref": ref, "dry_run": True}
+        self._emit_cursor(name, session.width // 2, session.height // 2, "click", label=f"Browser click {ref}")
+        res = cua_bridge.cua_browser_click(
+            session.display,
+            session.dbus_address,
+            ref,
+            session_name=session.name,
+        )
+        time.sleep(0.2)
+        try:
+            snap = cua_bridge.cua_browser_state(
+                session.display,
+                session.dbus_address,
+                session_name=session.name,
+                max_refs=45,
+            )
+            res["page"] = snap.get("page")
+            res["summary"] = snap.get("summary")
+        except Exception:
+            pass
+        return {"ok": True, "name": name, **res}
+
+    def browser_type(
+        self,
+        name: str,
+        ref: str,
+        text: str,
+        *,
+        replace: bool = False,
+        enter: bool = False,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"browser_type({ref})")
+        preview = text.strip().replace("\n", " ")[:24]
+        if self.dry_run:
+            self._emit_cursor(name, session.width // 2, session.height // 2, "type", label=f'Type "{preview}"')
+            return {"ok": True, "name": name, "ref": ref, "typed_chars": len(text), "enter": enter, "dry_run": True}
+        self._emit_cursor(name, session.width // 2, session.height // 2, "type", label=f'Type "{preview}"')
+        res = cua_bridge.cua_browser_type(
+            session.display,
+            session.dbus_address,
+            ref,
+            text,
+            replace=replace,
+            enter=enter,
+            session_name=session.name,
+        )
+        if enter:
+            self._emit_cursor(name, session.width // 2, session.height // 2, "key", key="Return", label="Return")
+        time.sleep(0.25)
+        try:
+            snap = cua_bridge.cua_browser_state(
+                session.display,
+                session.dbus_address,
+                session_name=session.name,
+                max_refs=45,
+            )
+            res["page"] = snap.get("page")
+            res["summary"] = snap.get("summary")
+        except Exception:
+            pass
+        return {"ok": True, "name": name, **res}
+
+    def browser_navigate(
+        self,
+        name: str,
+        url: str,
+        *,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.store.assert_and_touch_lease(name, agent_id, f"browser_navigate({url[:40]})")
+        if self.dry_run:
+            self._emit_cursor(name, session.width // 2, 36, "navigate", label=f"Navigate {url[:32]}")
+            return {"ok": True, "name": name, "url": url, "dry_run": True}
+        self._emit_cursor(name, session.width // 2, 36, "navigate", label=f"Navigate {url[:32]}")
+        res = cua_bridge.cua_browser_navigate(
+            session.display,
+            session.dbus_address,
+            url,
+            session_name=session.name,
+        )
+        self.store.update_active_app(name, url)
+        self.events.publish("session_updated", {"session": self.store.get(name).to_public_dict()})
+        time.sleep(0.35)
+        try:
+            snap = cua_bridge.cua_browser_state(
+                session.display,
+                session.dbus_address,
+                session_name=session.name,
+                max_refs=45,
+            )
+            res["page"] = snap.get("page")
+            res["summary"] = snap.get("summary")
+        except Exception:
+            pass
+        return {"ok": True, "name": name, **res}
 
     def drag(
         self,
