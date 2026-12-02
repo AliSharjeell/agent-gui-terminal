@@ -291,7 +291,8 @@ def write_session_dock_and_bar(
     chrome_exec = (
         f"{browser_bin} --user-data-dir={profile_dir} --password-store=basic "
         f"--no-first-run --no-default-browser-check --disable-notifications "
-        f"--disable-dev-shm-usage --disable-gpu --force-renderer-accessibility "
+        f"--disable-background-timer-throttling --disable-renderer-backgrounding "
+        f"--disable-backgrounding-occluded-windows "
         f"--remote-debugging-port={cdp_port} --remote-debugging-address=127.0.0.1"
         f"{sandbox_flag}"
     )
