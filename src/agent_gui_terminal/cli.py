@@ -764,13 +764,19 @@ def cmd_move(
 
 
 def _print_visual_feedback(data: dict[str, Any]) -> None:
-    """Print concise post-action active window and AT-SPI UI readout so agents get immediate visual feedback."""
+    """Print concise post-action active window plus browser semantic_v2 or AT-SPI UI readout."""
     win = data.get("active_window")
     if isinstance(win, dict) and win.get("title"):
         console.print(
             f"[dim]window:[/dim] {win['title']} "
             f"[dim]({win.get('width', 0)}x{win.get('height', 0)} at {win.get('x', 0)},{win.get('y', 0)})[/dim]"
         )
+    browser_summary = data.get("browser_summary")
+    if isinstance(browser_summary, str) and browser_summary.strip():
+        typer.echo("--- browser ui ---")
+        typer.echo(browser_summary.strip())
+        typer.echo("--- end browser ---")
+        return
     ui_tree = data.get("ui_tree")
     if isinstance(ui_tree, str) and ui_tree.strip():
         typer.echo("--- screen ui ---")

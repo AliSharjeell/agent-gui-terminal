@@ -404,20 +404,44 @@ class GuiOrchestrator:
                 payload["direction"] = direction
             self.events.publish("cursor", payload)
 
+    @staticmethod
+    def _is_browser_window(active: dict[str, Any] | None) -> bool:
+        if not active:
+            return False
+        title = str(active.get("title") or "").lower()
+        return "google chrome" in title or "chromium" in title
+
     def _collect_visual_feedback(self, session: GuiSession) -> dict[str, Any]:
-        """Collect concise post-action active window and AT-SPI UI readout for the agent."""
+        """Collect concise post-action window state: semantic_v2 DOM for Chrome, AT-SPI tree for native apps."""
         if self.dry_run:
             return {}
         active = cua_bridge.get_active_window(session.display)
+        feedback: dict[str, Any] = {}
+        if active:
+            feedback["active_window"] = active
+
+        if self._is_browser_window(active):
+            try:
+                snap = cua_bridge.cua_browser_state(
+                    session.display,
+                    session.dbus_address,
+                    session_name=session.name,
+                    max_refs=35,
+                )
+                if snap.get("page"):
+                    feedback["page"] = snap["page"]
+                if snap.get("summary"):
+                    feedback["browser_summary"] = snap["summary"]
+            except Exception:
+                pass
+            return feedback
+
         ui_tree = cua_bridge.inspect_active_ui(
             session.display,
             session.dbus_address,
             pid=active.get("pid") if active else None,
             max_chars=1800,
         )
-        feedback: dict[str, Any] = {}
-        if active:
-            feedback["active_window"] = active
         if ui_tree:
             feedback["ui_tree"] = ui_tree
         return feedback
