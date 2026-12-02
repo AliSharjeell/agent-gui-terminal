@@ -121,17 +121,143 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "gui_click",
-        "description": "Move smoothly and click at (x, y) inside a mini-GUI you own.",
+        "description": "Click an AT-SPI element by element_token (preferred, e.g. s00000001:14) or smoothly click at (x, y) inside a mini-GUI.",
         "inputSchema": {
             "type": "object",
-            "required": ["name", "agent_id", "x", "y"],
+            "required": ["name"],
             "properties": {
                 "name": {"type": "string"},
                 "agent_id": {"type": "string"},
+                "element_token": {"type": "string", "description": "Preferred AT-SPI token <snapshot_id>:<row> from gui_state or previous action."},
+                "pid": {"type": "integer"},
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
                 "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left"},
                 "clicks": {"type": "integer", "default": 1},
+            },
+        },
+    },
+    {
+        "name": "gui_set_value",
+        "description": "Atomically set the text value of an AT-SPI input element by element_token via trycua.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "element_token", "value"],
+            "properties": {
+                "name": {"type": "string"},
+                "element_token": {"type": "string"},
+                "value": {"type": "string"},
+                "pid": {"type": "integer"},
+                "agent_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_run_steps",
+        "description": "Execute a multi-step atomic trycua run_steps sequence in one round-trip.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "steps"],
+            "properties": {
+                "name": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "object"}},
+                "observe": {"type": "object"},
+                "agent_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_verify",
+        "description": "Deterministically verify UI predicates against the focused window via trycua verify_state.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "expect"],
+            "properties": {
+                "name": {"type": "string"},
+                "expect": {"type": "array", "items": {"type": "object"}},
+                "pid": {"type": "integer"},
+                "window_id": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": "gui_zoom",
+        "description": "Capture a padded high-clarity JPEG crop of region (x1,y1)-(x2,y2) for detailed visual inspection.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "x1", "y1", "x2", "y2"],
+            "properties": {
+                "name": {"type": "string"},
+                "x1": {"type": "number"},
+                "y1": {"type": "number"},
+                "x2": {"type": "number"},
+                "y2": {"type": "number"},
+                "pid": {"type": "integer"},
+                "window_id": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": "gui_parse_screen",
+        "description": "Parse the desktop screenshot into OCR text and icon regions via trycua parse_visual_regions.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string"}},
+        },
+    },
+    {
+        "name": "gui_browser_state",
+        "description": "Inspect the mini-GUI's Chrome tab via trycua semantic_v2 and return typed interactive DOM refs (p1:0, p1:14, ...).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string"},
+                "query": {"type": "string"},
+                "max_refs": {"type": "integer", "default": 60},
+            },
+        },
+    },
+    {
+        "name": "gui_browser_click",
+        "description": "Click a semantic_v2 browser ref (e.g. p1:14) inside the mini-GUI's Chrome tab.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "ref"],
+            "properties": {
+                "name": {"type": "string"},
+                "ref": {"type": "string"},
+                "agent_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_browser_type",
+        "description": "Type into a semantic_v2 browser ref (e.g. search box p1:14) inside the mini-GUI's Chrome tab.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "ref", "text"],
+            "properties": {
+                "name": {"type": "string"},
+                "ref": {"type": "string"},
+                "text": {"type": "string"},
+                "replace": {"type": "boolean", "default": False},
+                "enter": {"type": "boolean", "default": False},
+                "agent_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "gui_browser_navigate",
+        "description": "Navigate the mini-GUI's bound Chrome tab to a URL and return fresh semantic_v2 refs.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "url"],
+            "properties": {
+                "name": {"type": "string"},
+                "url": {"type": "string"},
+                "agent_id": {"type": "string"},
             },
         },
     },
@@ -303,6 +429,28 @@ def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]
             ]
         }
 
+    if tool_name == "gui_zoom":
+        resp = client.post(
+            f"/api/guis/{args['name']}/zoom",
+            json={
+                "x1": args["x1"],
+                "y1": args["y1"],
+                "x2": args["x2"],
+                "y2": args["y2"],
+                "pid": args.get("pid"),
+                "window_id": args.get("window_id"),
+            },
+        )
+        if resp.status_code != 200:
+            return {"isError": True, "content": [{"type": "text", "text": resp.text}]}
+        b64 = base64.b64encode(resp.content).decode("ascii")
+        return {
+            "content": [
+                {"type": "image", "data": b64, "mimeType": "image/jpeg"},
+                {"type": "text", "text": f"Captured zoomed crop of '{args['name']}' ({len(resp.content)} bytes)."},
+            ]
+        }
+
     method = "POST"
     path = ""
     payload: dict[str, Any] | None = None
@@ -350,13 +498,59 @@ def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]
     elif tool_name == "gui_click":
         path = f"/api/guis/{args['name']}/click"
         payload = {
-            "x": args["x"],
-            "y": args["y"],
+            "x": args.get("x"),
+            "y": args.get("y"),
+            "element_token": args.get("element_token"),
+            "pid": args.get("pid"),
             "button": args.get("button", "left"),
             "clicks": args.get("clicks", 1),
-            "agent_id": args["agent_id"],
+            "agent_id": args.get("agent_id"),
             "smooth": True,
         }
+    elif tool_name == "gui_set_value":
+        path = f"/api/guis/{args['name']}/set-value"
+        payload = {
+            "element_token": args["element_token"],
+            "value": args["value"],
+            "pid": args.get("pid"),
+            "agent_id": args.get("agent_id"),
+        }
+    elif tool_name == "gui_run_steps":
+        path = f"/api/guis/{args['name']}/steps"
+        payload = {
+            "steps": args["steps"],
+            "observe": args.get("observe"),
+            "agent_id": args.get("agent_id"),
+        }
+    elif tool_name == "gui_verify":
+        path = f"/api/guis/{args['name']}/verify"
+        payload = {
+            "expect": args["expect"],
+            "pid": args.get("pid"),
+            "window_id": args.get("window_id"),
+        }
+    elif tool_name == "gui_parse_screen":
+        method = "GET"
+        path = f"/api/guis/{args['name']}/parse"
+    elif tool_name == "gui_browser_state":
+        method = "GET"
+        path = f"/api/guis/{args['name']}/browser/state"
+        params = {"query": args.get("query"), "max_refs": int(args.get("max_refs", 60))}
+    elif tool_name == "gui_browser_click":
+        path = f"/api/guis/{args['name']}/browser/click"
+        payload = {"ref": args["ref"], "agent_id": args.get("agent_id")}
+    elif tool_name == "gui_browser_type":
+        path = f"/api/guis/{args['name']}/browser/type"
+        payload = {
+            "ref": args["ref"],
+            "text": args["text"],
+            "replace": bool(args.get("replace", False)),
+            "enter": bool(args.get("enter", False)),
+            "agent_id": args.get("agent_id"),
+        }
+    elif tool_name == "gui_browser_navigate":
+        path = f"/api/guis/{args['name']}/browser/navigate"
+        payload = {"url": args["url"], "agent_id": args.get("agent_id")}
     elif tool_name == "gui_move":
         path = f"/api/guis/{args['name']}/move"
         payload = {"x": args["x"], "y": args["y"], "agent_id": args["agent_id"], "smooth": True}
