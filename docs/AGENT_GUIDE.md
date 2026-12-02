@@ -22,6 +22,13 @@ This guide is embedded directly inside the CLI (`agui docs` / `agui skill`) so a
 | Update from GitHub | `agui update` (`--setup` to also refresh OS deps) |
 | Release or destroy GUI | `agui release <name> --agent codex-1` / `agui stop <name> --agent codex-1` |
 
+## Realtime Visual Observe -> Act -> Verify Loop
+
+- **Act one visual step at a time**: Avoid chaining `agui open` + `agui type` + `agui click` blindly in one shell command. Let each action execute so the user watches live cursor glide, typing cadence, and window focus in real time.
+- **Read instant live UI feedback**: `agui open`, `agui click`, `agui type`, `agui key`, and `agui state` automatically return the active `window:` geometry and `--- screen ui ---` AT-SPI accessibility tree (buttons, inputs, labels, and live computed values such as a calculator result).
+- **Inspect screenshots when needed**: Run `agui shot <name> -o frame.png` and inspect the image whenever visual layout or web content isn't captured in `--- screen ui ---`.
+- **Always report observed results**: Read the live UI output (or screenshot) and report the actual visible result back to the user instead of assuming the action succeeded.
+
 ## Exclusive Leasing & Error Codes
 
 - **HTTP 409 / Exit Code 2 (`lease_conflict`)**: Another agent holds an active lease on this GUI. Do **not** retry or force-release it. Spawn your own GUI via `agui spawn --agent <your-id> --from-master`.
