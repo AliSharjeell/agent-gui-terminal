@@ -113,6 +113,7 @@ class GuiOrchestrator:
                 vnc_port=session.vnc_port,
                 novnc_port=session.novnc_port,
                 pids=session.pids,
+                lite=session.lite,
             ):
                 self.store.save(session)
                 self.events.publish("session_updated", {"session": session.to_public_dict()})

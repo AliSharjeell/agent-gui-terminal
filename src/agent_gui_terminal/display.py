@@ -165,6 +165,44 @@ def is_display_alive(pids: dict[str, int], display_num: int) -> bool:
     return _x11_socket_ready(display_num)
 
 
+def _has_sufficient_shm(min_mb: int = 256) -> bool:
+    """Return True when /dev/shm is mounted with enough free RAM for Chrome shared memory."""
+    shm = Path("/dev/shm")
+    if not shm.exists() or not hasattr(os, "statvfs"):
+        return False
+    try:
+        st = os.statvfs(str(shm))
+        avail_mb = (st.f_bavail * st.f_frsize) // (1024 * 1024)
+        return avail_mb >= min_mb
+    except OSError:
+        return False
+
+
+def _build_x11vnc_cmd(display: str, vnc_port: int, *, lite: bool = False) -> list[str]:
+    """Build x11vnc command tuned for responsive desktop streaming or low-CPU lite hosts."""
+    cmd = [
+        "x11vnc",
+        "-display",
+        display,
+        "-rfbport",
+        str(vnc_port),
+        "-localhost",
+        "-forever",
+        "-shared",
+        "-nopw",
+        "-xkb",
+        "-cursor",
+        "arrow",
+        "-quiet",
+    ]
+    if lite:
+        cmd.extend(["-noxdamage", "-wait", "60", "-defer", "60"])
+    else:
+        # Use X DAMAGE dirty-rect hints + 5ms pacing for smooth high-FPS local streaming.
+        cmd.extend(["-wait", "5", "-defer", "5"])
+    return cmd
+
+
 def ensure_vnc_bridges_alive(
     *,
     session_name: str,
@@ -173,29 +211,15 @@ def ensure_vnc_bridges_alive(
     vnc_port: int,
     novnc_port: int,
     pids: dict[str, int],
+    lite: bool = False,
 ) -> bool:
     """Self-heal x11vnc or websockify if either died while Xvfb is still alive. Returns True if updated."""
     changed = False
     env = _x11_env(display, dbus_address)
 
     if shutil.which("x11vnc") and (not _pid_alive(pids.get("x11vnc", 0)) or not _port_open("127.0.0.1", vnc_port)):
-        vnc_cmd = [
-            "x11vnc",
-            "-display",
-            display,
-            "-rfbport",
-            str(vnc_port),
-            "-localhost",
-            "-forever",
-            "-shared",
-            "-nopw",
-            "-noxdamage",
-            "-xkb",
-            "-cursor",
-            "arrow",
-            "-quiet",
-        ]
-        pids["x11vnc"] = _spawn_bg(vnc_cmd, env, session_name, "x11vnc")
+        vnc_cmd = _build_x11vnc_cmd(display, vnc_port, lite=lite)
+        pids["x11vnc"] = _spawn_bg(vnc_cmd, env, session_name, "x11vnc", low_priority=lite)
         _wait_for_port("127.0.0.1", vnc_port, timeout=4.0)
         changed = True
 
@@ -385,26 +409,9 @@ def start_virtual_desktop(
             pids["dock"] = _spawn_bg(["tint2", "-c", str(dock_rc)], base_env, session_name, "dock")
         time.sleep(0.2)
 
-    # 5. Start x11vnc (localhost-only, throttled poll interval in lite mode to protect 1/8 OCPU VMs)
+    # 5. Start x11vnc (X DAMAGE + 5ms pacing on desktop hosts; throttled in lite mode)
     if shutil.which("x11vnc"):
-        vnc_cmd = [
-            "x11vnc",
-            "-display",
-            display,
-            "-rfbport",
-            str(vnc_port),
-            "-localhost",
-            "-forever",
-            "-shared",
-            "-nopw",
-            "-noxdamage",
-            "-xkb",
-            "-cursor",
-            "arrow",
-            "-quiet",
-        ]
-        if lite:
-            vnc_cmd.extend(["-wait", "60", "-defer", "60"])
+        vnc_cmd = _build_x11vnc_cmd(display, vnc_port, lite=lite)
         pids["x11vnc"] = _spawn_bg(vnc_cmd, base_env, session_name, "x11vnc", low_priority=lite)
         _wait_for_port("127.0.0.1", vnc_port, timeout=4.0)
 
