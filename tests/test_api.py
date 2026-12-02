@@ -18,6 +18,10 @@ def _make_client(tmp_path) -> TestClient:
 
 def test_health_and_dark_zinc_dashboard(tmp_path):
     client = _make_client(tmp_path)
+    p = client.get("/api/ping")
+    assert p.status_code == 200
+    assert p.json()["ok"] is True
+
     r = client.get("/api/health")
     assert r.status_code == 200
     assert r.json()["ok"] is True
