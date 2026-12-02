@@ -485,6 +485,30 @@ def launch_browser(
         )
 
     use_chrome_lite = lite or engine == "chrome-lite"
+    cmd = _build_chrome_cmd(
+        browser_bin,
+        profile_dir=profile_dir,
+        cdp_port=cdp_port,
+        width=width,
+        height=height,
+        target_url=target_url,
+        use_chrome_lite=use_chrome_lite,
+    )
+    return _spawn_bg(cmd, env, session_name, "browser", low_priority=use_chrome_lite)
+
+
+def _build_chrome_cmd(
+    browser_bin: str,
+    *,
+    profile_dir: str,
+    cdp_port: int,
+    width: int,
+    height: int,
+    target_url: str,
+    use_chrome_lite: bool = False,
+    has_sufficient_shm: bool | None = None,
+) -> list[str]:
+    """Build Chromium/Chrome launch flags tuned for desktop responsiveness or lite VMs."""
     cmd = [
         browser_bin,
         f"--user-data-dir={profile_dir}",
@@ -494,18 +518,24 @@ def launch_browser(
         "--disable-notifications",
         "--disable-infobars",
         "--disable-popup-blocking",
-        "--disable-dev-shm-usage",
-        "--disable-gpu",
-        "--disable-software-rasterizer",
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
         f"--remote-debugging-port={cdp_port}",
         "--remote-debugging-address=127.0.0.1",
         f"--window-size={width},{height}",
         "--window-position=0,0",
         "--start-maximized",
     ]
+    shm_ok = _has_sufficient_shm() if has_sufficient_shm is None else has_sufficient_shm
+    if use_chrome_lite or not shm_ok:
+        cmd.append("--disable-dev-shm-usage")
+
     if use_chrome_lite:
         cmd.extend(
             [
+                "--disable-gpu",
+                "--disable-software-rasterizer",
                 "--renderer-process-limit=1",
                 "--process-per-site",
                 "--js-flags=--max-old-space-size=128",
@@ -522,13 +552,11 @@ def launch_browser(
                 "--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,ProcessPerSiteUpToMainFrameThreshold",
             ]
         )
-    else:
-        cmd.append("--force-renderer-accessibility")
 
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         cmd.append("--no-sandbox")
     cmd.append(target_url)
-    return _spawn_bg(cmd, env, session_name, "browser", low_priority=use_chrome_lite)
+    return cmd
 
 
 def _resolve_cwd(cwd: str | None) -> str | None:
