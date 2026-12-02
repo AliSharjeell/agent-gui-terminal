@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 from pathlib import Path
@@ -131,9 +132,9 @@ def measure_pids_rss_mb(pids: dict[str, int]) -> float:
     return round(total_kb / 1024.0, 1)
 
 
-def detect_available_browsers() -> dict[str, str]:
-    """Discover installed browsers ordered from lightest WebKit/NetSurf to full Chromium/Chrome."""
-    found: dict[str, str] = {}
+@functools.lru_cache(maxsize=1)
+def _cached_available_browsers() -> tuple[tuple[str, str], ...]:
+    found: list[tuple[str, str]] = []
     candidates = {
         "webkit": ("badwolf", "surf", "epiphany-browser", "epiphany", "luakit", "falkon", "midori"),
         "netsurf": ("netsurf-gtk", "netsurf", "dillo"),
@@ -143,9 +144,14 @@ def detect_available_browsers() -> dict[str, str]:
         for b in bins:
             path = shutil.which(b)
             if path:
-                found[family] = path
+                found.append((family, path))
                 break
-    return found
+    return tuple(found)
+
+
+def detect_available_browsers() -> dict[str, str]:
+    """Discover installed browsers ordered from lightest WebKit/NetSurf to full Chromium/Chrome."""
+    return dict(_cached_available_browsers())
 
 
 def classify_host_profile(mem_total_mb: int) -> HostProfile:
