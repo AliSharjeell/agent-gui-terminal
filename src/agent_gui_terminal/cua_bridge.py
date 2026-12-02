@@ -184,14 +184,33 @@ def type_text(
     *,
     delay_ms: int = 12,
     enter: bool = False,
+    min_repeat_ms: int = 0,
 ) -> dict[str, Any]:
     env = _build_env(display)
-    subprocess.run(
-        ["xdotool", "type", "--clearmodifiers", "--delay", str(max(1, delay_ms)), "--", text],
-        env=env,
-        check=True,
-        timeout=max(5, len(text) // 10 + 5),
-    )
+    if min_repeat_ms > 0 and len(text) > 1:
+        min_repeat_s = min_repeat_ms / 1000.0
+        last_sent: dict[str, float] = {}
+        char_delay = str(max(1, min(delay_ms, 25)))
+        for ch in text:
+            prev_t = last_sent.get(ch)
+            if prev_t is not None:
+                wait = min_repeat_s - (time.monotonic() - prev_t)
+                if wait > 0:
+                    time.sleep(wait)
+            subprocess.run(
+                ["xdotool", "type", "--clearmodifiers", "--delay", char_delay, "--", ch],
+                env=env,
+                check=True,
+                timeout=3,
+            )
+            last_sent[ch] = time.monotonic()
+    else:
+        subprocess.run(
+            ["xdotool", "type", "--clearmodifiers", "--delay", str(max(1, delay_ms)), "--", text],
+            env=env,
+            check=True,
+            timeout=max(5, len(text) // 10 + 5),
+        )
     if enter:
         subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], env=env, check=True, timeout=3)
     return {"typed_chars": len(text), "enter": enter}
