@@ -1082,25 +1082,36 @@ def cmd_drag(
         console.print(f"dragged {name} ({from_x},{from_y}) -> ({to_x},{to_y})")
 
 
-@app.command("scroll")
+@app.command("scroll", context_settings={"ignore_unknown_options": True})
 def cmd_scroll(
     name: str = typer.Argument(...),
-    delta_y: int = typer.Argument(-3, help="Negative scrolls down, positive scrolls up."),
+    delta_y: Optional[int] = typer.Argument(None, help="Negative scrolls down, positive scrolls up (e.g. -5 or 5)."),
+    down: Optional[int] = typer.Option(None, "--down", help="Scroll down by N wheel steps."),
+    up: Optional[int] = typer.Option(None, "--up", help="Scroll up by N wheel steps."),
     x: Optional[int] = typer.Option(None, "--x"),
     y: Optional[int] = typer.Option(None, "--y"),
     agent: Optional[str] = typer.Option(None, "--agent", "-a"),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
-    """Scroll inside a mini-GUI."""
+    """Scroll inside a mini-GUI and return updated visual feedback."""
+    if down is not None:
+        resolved_delta = -abs(down)
+    elif up is not None:
+        resolved_delta = abs(up)
+    elif delta_y is not None:
+        resolved_delta = delta_y
+    else:
+        resolved_delta = -3
     data = _api(
         "POST",
         f"/api/guis/{name}/scroll",
-        json_body={"x": x, "y": y, "delta_y": delta_y, "agent_id": _default_agent(agent)},
+        json_body={"x": x, "y": y, "delta_y": resolved_delta, "agent_id": _default_agent(agent)},
     )
     if json_out:
         _print_json(data)
     else:
-        console.print(f"scrolled {name} delta={delta_y}")
+        console.print(f"scrolled {name} delta={resolved_delta}")
+        _print_visual_feedback(data)
 
 
 @app.command("type")

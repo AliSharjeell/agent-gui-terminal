@@ -834,6 +834,7 @@ class GuiOrchestrator:
                     label=f"Scroll {direction}",
                 ),
             )
+            time.sleep(0.15)
         else:
             self._emit_cursor(
                 name,
@@ -844,7 +845,7 @@ class GuiOrchestrator:
                 label=f"Scroll {direction}",
             )
             res = {"x": x or 0, "y": y or 0, "delta_y": delta_y}
-        return {"ok": True, "name": name, **res}
+        return {"ok": True, "name": name, **res, **self._collect_visual_feedback(session)}
 
     def type_text(
         self,
