@@ -757,6 +757,21 @@ def cmd_move(
         console.print(f"moved {name} -> ({x}, {y})")
 
 
+def _print_visual_feedback(data: dict[str, Any]) -> None:
+    """Print concise post-action active window and AT-SPI UI readout so agents get immediate visual feedback."""
+    win = data.get("active_window")
+    if isinstance(win, dict) and win.get("title"):
+        console.print(
+            f"[dim]window:[/dim] {win['title']} "
+            f"[dim]({win.get('width', 0)}x{win.get('height', 0)} at {win.get('x', 0)},{win.get('y', 0)})[/dim]"
+        )
+    ui_tree = data.get("ui_tree")
+    if isinstance(ui_tree, str) and ui_tree.strip():
+        typer.echo("--- screen ui ---")
+        typer.echo(ui_tree.strip())
+        typer.echo("--- end ui ---")
+
+
 @app.command("click")
 def cmd_click(
     name: str = typer.Argument(...),
@@ -785,6 +800,7 @@ def cmd_click(
         _print_json(data)
     else:
         console.print(f"clicked {name} ({button} x{clicks}) at ({x}, {y})")
+        _print_visual_feedback(data)
 
 
 @app.command("drag")
@@ -854,6 +870,7 @@ def cmd_type(
         _print_json(data)
     else:
         console.print(f"typed {len(text)} chars into {name}")
+        _print_visual_feedback(data)
 
 
 @app.command("key")
@@ -869,6 +886,7 @@ def cmd_key(
         _print_json(data)
     else:
         console.print(f"pressed {keys} in {name}")
+        _print_visual_feedback(data)
 
 
 @app.command("open")
@@ -899,6 +917,7 @@ def cmd_open(
         _print_json(data)
     else:
         console.print(f"opened {data.get('opened')} in {name}")
+        _print_visual_feedback(data)
 
 
 @app.command("exec")
