@@ -274,10 +274,148 @@ def list_windows(display: str) -> list[dict[str, Any]]:
                 "y": int(y),
                 "width": int(w),
                 "height": int(h),
+                "center_x": int(x) + max(1, int(w)) // 2,
+                "center_y": int(y) + max(1, int(h)) // 2,
                 "title": title.strip(),
             }
         )
     return windows
+
+
+def _is_chrome_panel(title: str) -> bool:
+    low = title.strip().lower()
+    return low in ("", "agui-topbar", "agui-dock", "tint2", "plank", "desktop")
+
+
+def get_active_window(display: str) -> dict[str, Any] | None:
+    """Return geometry and title of the currently focused X11 window."""
+    env = _build_env(display)
+    windows = list_windows(display)
+    try:
+        raw_id = subprocess.check_output(
+            ["xdotool", "getactivewindow"],
+            env=env,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).strip()
+        if raw_id:
+            dec_id = int(raw_id)
+            for w in windows:
+                try:
+                    if int(w["window_id"], 16) == dec_id:
+                        return w
+                except Exception:
+                    continue
+            title = subprocess.check_output(
+                ["xdotool", "getwindowname", raw_id],
+                env=env,
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            ).strip()
+            pid_raw = subprocess.check_output(
+                ["xdotool", "getwindowpid", raw_id],
+                env=env,
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            ).strip()
+            return {
+                "window_id": hex(dec_id),
+                "pid": int(pid_raw) if pid_raw.isdigit() else 0,
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "center_x": 640,
+                "center_y": 400,
+                "title": title,
+            }
+    except Exception:
+        pass
+    app_windows = [w for w in windows if not _is_chrome_panel(w.get("title", ""))]
+    return app_windows[-1] if app_windows else None
+
+
+def focus_window(display: str, window_id: str) -> bool:
+    """Activate and raise a window so subsequent keyboard input lands on it."""
+    env = _build_env(display)
+    try:
+        dec_id = str(int(window_id, 16)) if window_id.startswith("0x") else str(window_id)
+        subprocess.run(
+            ["xdotool", "windowactivate", "--sync", dec_id],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=2.5,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def wait_for_new_window(
+    display: str,
+    before_ids: set[str],
+    *,
+    timeout_s: float = 3.5,
+) -> dict[str, Any] | None:
+    """Wait until a newly launched application window maps, then focus it."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        windows = list_windows(display)
+        for w in reversed(windows):
+            if w["window_id"] not in before_ids and not _is_chrome_panel(w.get("title", "")):
+                focus_window(display, w["window_id"])
+                time.sleep(0.12)
+                return w
+        time.sleep(0.15)
+    active = get_active_window(display)
+    if active and active.get("window_id"):
+        focus_window(display, str(active["window_id"]))
+    return active
+
+
+def inspect_active_ui(
+    display: str,
+    dbus_address: str | None = None,
+    *,
+    pid: int | None = None,
+    max_chars: int = 2400,
+) -> str | None:
+    """Read live AT-SPI UI tree text of the focused window via trycua cua-driver."""
+    binary = find_cua_driver()
+    if not binary:
+        return None
+    target_pid = pid
+    if not target_pid:
+        active = get_active_window(display)
+        if active and active.get("pid"):
+            target_pid = int(active["pid"])
+    if not target_pid:
+        return None
+    try:
+        resp = call_cua_driver_tool(
+            display,
+            dbus_address,
+            "get_window_state",
+            arguments={"pid": target_pid, "tree_format": "markdown"},
+        )
+        content = resp.get("result", {}).get("content") if isinstance(resp, dict) else None
+        if isinstance(content, list):
+            texts = [
+                str(item.get("text", "")).strip()
+                for item in content
+                if isinstance(item, dict) and item.get("type") == "text" and item.get("text")
+            ]
+            combined = "\n".join(texts).strip()
+            if combined:
+                return combined[:max_chars] + ("\n...(truncated)" if len(combined) > max_chars else "")
+    except Exception:
+        pass
+    return None
 
 
 def cua_driver_doctor(display: str, dbus_address: str | None = None) -> dict[str, Any]:
@@ -358,10 +496,18 @@ def cua_driver_state(display: str, dbus_address: str | None = None) -> dict[str,
         except Exception as exc:
             cua_info["mcp_probe_error"] = str(exc)
 
+    active_window = get_active_window(display)
+    ui_tree = inspect_active_ui(
+        display,
+        dbus_address,
+        pid=active_window.get("pid") if active_window else None,
+    )
     return {
         "display": display,
         "cursor": dict(zip(("x", "y"), get_mouse_location(display))),
+        "active_window": active_window,
         "windows": windows,
+        "ui_tree": ui_tree,
         "trycua": cua_info,
     }
 
