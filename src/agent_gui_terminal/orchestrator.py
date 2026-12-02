@@ -371,22 +371,54 @@ class GuiOrchestrator:
         self.events.publish("profile_synced", {"from": name, **res})
         return {"from": name, "master": str(master_dir), **res}
 
-    # ---- Cursor telemetry helper ----
+    # ---- Cursor telemetry & live UI feedback helpers ----
 
-    def _emit_cursor(self, name: str, x: int, y: int, event: str) -> None:
+    def _emit_cursor(
+        self,
+        name: str,
+        x: int,
+        y: int,
+        event: str,
+        *,
+        label: str | None = None,
+        key: str | None = None,
+        direction: str | None = None,
+    ) -> None:
         is_click = event in ("click", "right_click", "double_click")
         cursor = self.store.update_cursor(name, x, y, event, increment_click=is_click)
         if cursor:
-            self.events.publish(
-                "cursor",
-                {
-                    "name": name,
-                    "x": cursor.x,
-                    "y": cursor.y,
-                    "event": cursor.last_event,
-                    "click_seq": cursor.click_seq,
-                },
-            )
+            payload: dict[str, Any] = {
+                "name": name,
+                "x": cursor.x,
+                "y": cursor.y,
+                "event": cursor.last_event,
+                "click_seq": cursor.click_seq,
+            }
+            if label:
+                payload["label"] = label
+            if key:
+                payload["key"] = key
+            if direction:
+                payload["direction"] = direction
+            self.events.publish("cursor", payload)
+
+    def _collect_visual_feedback(self, session: GuiSession) -> dict[str, Any]:
+        """Collect concise post-action active window and AT-SPI UI readout for the agent."""
+        if self.dry_run:
+            return {}
+        active = cua_bridge.get_active_window(session.display)
+        ui_tree = cua_bridge.inspect_active_ui(
+            session.display,
+            session.dbus_address,
+            pid=active.get("pid") if active else None,
+            max_chars=1800,
+        )
+        feedback: dict[str, Any] = {}
+        if active:
+            feedback["active_window"] = active
+        if ui_tree:
+            feedback["ui_tree"] = ui_tree
+        return feedback
 
     # ---- Exclusive-locked CUA driver operations ----
 
@@ -424,12 +456,19 @@ class GuiOrchestrator:
                 button=button,
                 clicks=clicks,
                 smooth=smooth,
-                on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev),
+                on_step=lambda cx, cy, ev: self._emit_cursor(
+                    name,
+                    cx,
+                    cy,
+                    ev,
+                    label=f"Click ({cx}, {cy})" if ev == "click" else None,
+                ),
             )
+            time.sleep(0.14)
         else:
-            self._emit_cursor(name, x, y, "click")
+            self._emit_cursor(name, x, y, "click", label=f"Click ({x}, {y})")
             res = {"x": x, "y": y, "button": button, "clicks": clicks, "event": "click"}
-        return {"ok": True, "name": name, **res}
+        return {"ok": True, "name": name, **res, **self._collect_visual_feedback(session)}
 
     def drag(
         self,
@@ -453,10 +492,10 @@ class GuiOrchestrator:
                 to_x,
                 to_y,
                 button=button,
-                on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev),
+                on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev, label="Drag"),
             )
         else:
-            self._emit_cursor(name, to_x, to_y, "drag")
+            self._emit_cursor(name, to_x, to_y, "drag", label="Drag")
             res = {"from": [from_x, from_y], "to": [to_x, to_y], "button": button}
         return {"ok": True, "name": name, **res}
 
@@ -470,15 +509,31 @@ class GuiOrchestrator:
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         session = self.store.assert_and_touch_lease(name, agent_id, f"scroll({delta_y})")
+        direction = "up" if delta_y > 0 else "down"
         if not self.dry_run:
             res = cua_bridge.scroll(
                 session.display,
                 delta_y,
                 x=x,
                 y=y,
-                on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev),
+                on_step=lambda cx, cy, _ev: self._emit_cursor(
+                    name,
+                    cx,
+                    cy,
+                    f"scroll_{direction}",
+                    direction=direction,
+                    label=f"Scroll {direction}",
+                ),
             )
         else:
+            self._emit_cursor(
+                name,
+                x or session.width // 2,
+                y or session.height // 2,
+                f"scroll_{direction}",
+                direction=direction,
+                label=f"Scroll {direction}",
+            )
             res = {"x": x or 0, "y": y or 0, "delta_y": delta_y}
         return {"ok": True, "name": name, **res}
 
@@ -487,24 +542,46 @@ class GuiOrchestrator:
         name: str,
         text: str,
         *,
-        delay_ms: int = 12,
+        delay_ms: int = 28,
         enter: bool = False,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         session = self.store.assert_and_touch_lease(name, agent_id, f"type({len(text)} chars)")
+        preview = text.strip().replace("\n", " ")[:24]
         if not self.dry_run:
-            res = cua_bridge.type_text(session.display, text, delay_ms=delay_ms, enter=enter)
+            active = cua_bridge.get_active_window(session.display)
+            if active and active.get("window_id"):
+                cua_bridge.focus_window(session.display, str(active["window_id"]))
+                cx = int(active.get("center_x") or session.width // 2)
+                cy = int(active.get("center_y") or session.height // 2)
+            else:
+                cx, cy = cua_bridge.get_mouse_location(session.display)
+            self._emit_cursor(name, cx, cy, "type", label=f'Type "{preview}"')
+            res = cua_bridge.type_text(session.display, text, delay_ms=max(18, delay_ms), enter=enter)
+            if enter:
+                self._emit_cursor(name, cx, cy, "key", key="Return", label="Return")
+            time.sleep(0.18)
         else:
+            self._emit_cursor(name, session.width // 2, session.height // 2, "type", label=f'Type "{preview}"')
             res = {"typed_chars": len(text), "enter": enter}
-        return {"ok": True, "name": name, **res}
+        return {"ok": True, "name": name, **res, **self._collect_visual_feedback(session)}
 
     def press_key(self, name: str, keys: str, *, agent_id: str | None = None) -> dict[str, Any]:
         session = self.store.assert_and_touch_lease(name, agent_id, f"key({keys})")
         if not self.dry_run:
+            active = cua_bridge.get_active_window(session.display)
+            if active and active.get("window_id"):
+                cx = int(active.get("center_x") or session.width // 2)
+                cy = int(active.get("center_y") or session.height // 2)
+            else:
+                cx, cy = cua_bridge.get_mouse_location(session.display)
+            self._emit_cursor(name, cx, cy, "key", key=keys, label=keys)
             res = cua_bridge.press_key(session.display, keys)
+            time.sleep(0.15)
         else:
+            self._emit_cursor(name, session.width // 2, session.height // 2, "key", key=keys, label=keys)
             res = {"keys": keys}
-        return {"ok": True, "name": name, **res}
+        return {"ok": True, "name": name, **res, **self._collect_visual_feedback(session)}
 
     def open_in_gui(
         self,
@@ -523,7 +600,10 @@ class GuiOrchestrator:
             self.store.update_active_app(name, label)
             return {"ok": True, "name": name, "opened": label}
 
+        before_ids = {w["window_id"] for w in cua_bridge.list_windows(session.display)}
+
         if url:
+            self._emit_cursor(name, session.width // 2, 36, "navigate", label=f"Open {url[:32]}")
             engine = browser or session.browser_engine or ("chrome-lite" if session.lite else "chrome")
             if engine in ("auto", "none"):
                 engine = "chrome-lite" if session.lite else "chrome"
@@ -540,9 +620,26 @@ class GuiOrchestrator:
                 lite=session.lite,
             )
             self.store.update_active_app(name, url)
+            win = cua_bridge.wait_for_new_window(session.display, before_ids, timeout_s=3.0)
+            if win:
+                cua_bridge.move_mouse(
+                    session.display,
+                    int(win["center_x"]),
+                    int(win["center_y"]),
+                    smooth=True,
+                    on_step=lambda cx, cy, ev: self._emit_cursor(name, cx, cy, ev, label=f"Focused {win['title'][:24]}"),
+                )
             self.events.publish("session_updated", {"session": self.store.get(name).to_public_dict()})
-            return {"ok": True, "name": name, "opened": url, "browser": engine, "pid": pid}
+            return {
+                "ok": True,
+                "name": name,
+                "opened": url,
+                "browser": engine,
+                "pid": pid,
+                **self._collect_visual_feedback(session),
+            }
 
+        self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label=f"Opening {app or command}")
         pid, app_label = display_mgr.launch_app(
             session_name=session.name,
             display=session.display,
@@ -554,8 +651,29 @@ class GuiOrchestrator:
         session.pids[f"app_{app_label}_{pid}"] = pid
         session.active_app = app_label
         self.store.save(session)
+        win = cua_bridge.wait_for_new_window(session.display, before_ids, timeout_s=3.5)
+        if win:
+            cua_bridge.move_mouse(
+                session.display,
+                int(win["center_x"]),
+                int(win["center_y"]),
+                smooth=True,
+                on_step=lambda cx, cy, ev: self._emit_cursor(
+                    name,
+                    cx,
+                    cy,
+                    ev,
+                    label=f"Opened {win['title'][:24]}",
+                ),
+            )
         self.events.publish("session_updated", {"session": session.to_public_dict()})
-        return {"ok": True, "name": name, "opened": app_label, "pid": pid}
+        return {
+            "ok": True,
+            "name": name,
+            "opened": app_label,
+            "pid": pid,
+            **self._collect_visual_feedback(session),
+        }
 
     def exec_command(
         self,
@@ -632,6 +750,7 @@ class GuiOrchestrator:
         quality: int = 75,
     ) -> bytes:
         session = self.store.get(name)
+        self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label="Screenshot")
         return cua_bridge.screenshot_bytes(
             session.display,
             fmt=fmt,
@@ -641,6 +760,7 @@ class GuiOrchestrator:
 
     def inspect_state(self, name: str) -> dict[str, Any]:
         session = self.store.get(name)
+        self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label="Inspecting UI")
         state = cua_bridge.cua_driver_state(session.display, session.dbus_address)
         return {"session": session.to_public_dict(), **state}
 
