@@ -67,28 +67,37 @@ agui need-human <name> --agent <your-id> --reason "Please log into GitHub in Chr
    agui sync-back <name>
    ```
 
-## 3. Computer-Use & Browser-Use Driving Loop
+## 3. Realtime Visual Observe -> Act -> Verify Loop (IMPORTANT)
 
-1. **See the screen**:
+Operate each mini-GUI interactively like a real user watching the screen in real time — never fire-and-forget blind chained GUI commands:
+
+1. **One visual step at a time**: Avoid chaining `agui open ...; agui type ...; agui click ...` blindly in one shell command. Execute one meaningful step at a time so the user watches the cursor glide, windows focus, and text type live on screen.
+2. **Read the instant visual feedback after EVERY action**:
+   - `agui open`, `agui click`, `agui type`, `agui key`, and `agui state` automatically return the focused `window:` geometry and the live `--- screen ui ---` AT-SPI accessibility tree (buttons, inputs, labels, and live computed values such as a calculator display).
+   - `agui open` waits until the newly launched window maps, focuses it, and moves the cursor smoothly to it.
+3. **Inspect screenshots visually whenever needed**:
    ```bash
    agui shot <name> -o frame.png
    ```
-2. **Inspect windows, cursor, and `trycua` `cua-driver` tools**:
+   Open `frame.png` with your image/file reader whenever visual layout, canvas graphics, or web content is not fully captured in `--- screen ui ---`.
+4. **Inspect windows, cursor, and `trycua` `cua-driver` tools**:
    ```bash
    agui state <name>
    agui cua-doctor <name>
    agui cua <name> get_desktop_state --agent <your-id>
    ```
-3. **Act deterministically** (1280x800 default viewport, lightweight eased cursor glide):
+5. **Act deterministically** (1280x800 default viewport, smooth Bezier cursor glide & natural typing cadence):
    ```bash
    agui open <name> --url https://github.com --agent <your-id>
+   agui open <name> --app calculator --agent <your-id>
    agui click <name> 640 400 --agent <your-id>
-   agui type <name> "search query" --enter --agent <your-id>
+   agui type <name> "2+5*10" --enter --agent <your-id>
    agui key <name> ctrl+l --agent <your-id>
    agui scroll <name> -5 --x 640 --y 400 --agent <your-id>
    agui drag <name> 200 200 600 400 --agent <your-id>
    ```
-4. **Playwright / browser-use hybrid**:
+6. **Always verify and report the actual observed result**: Never tell the user you cannot see what happened — read the updated value from `--- screen ui ---` or `frame.png` (for example, `52` after entering `2+5*10` in Calculator) and report it directly.
+7. **Playwright / browser-use hybrid**:
    - Every mini-GUI running Chrome exposes `cdp_url` (`http://127.0.0.1:<cdp_port>`) in `agui ls --json`, so browser-use agents can attach via CDP while humans still watch live in the dark-zinc dashboard!
 
 ## 4. Hyprland-Style Window Tiling & Fullscreen Control
