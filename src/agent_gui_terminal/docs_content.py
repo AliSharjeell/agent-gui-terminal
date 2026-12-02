@@ -32,14 +32,11 @@ You are an external agent (Antigravity, Codex, Claude Code, Cursor, etc.) drivin
 4. **Shared logged-in sessions**:
    - All workers spawned with `--from-master` automatically inherit logged-in Chrome sessions from `master`.
    - If the human just logged into a new site inside your worker, you can sync those cookies back to `master` with `agui sync-back <gui-name>`.
-5. **Realtime Visual Observe -> Act -> Verify Loop (use both visual & structural CUA tools)**:
-   - Act **one visual step at a time** (do not chain blind `open` + `type` + `click` in one command).
-   - `agui open`, `agui click`, `agui type`, `agui key`, and `agui state` automatically print the focused `window:` geometry and live `--- screen ui ---` AT-SPI accessibility tree so you can read displayed text/values immediately (e.g. Calculator results).
-   - `agui open` waits for the launched app window to map and gain focus before returning.
-   - `agui shot <gui-name> -o screen.png` — capture a PNG screenshot (`1280x800` default) whenever visual layout inspection is needed.
-   - `agui cua <gui-name> <tool-name> --args '{...}'` — invoke any native `trycua` `cua-driver` MCP tool directly on that GUI's `DISPLAY`.
-   - Always verify the updated screen state and report the actual observed result back to the user.
-   - Browser-use / Playwright agents can also attach directly to the GUI's `cdp_url` (`http://127.0.0.1:<cdp_port>`).
+5. **Trycua-Powered 3-Tier Grounded CUA Loop (prefer refs over raw pixels)**:
+   - **Web pages (Chrome)**: `agui browser-state <gui>` returns `semantic_v2` interactive refs (`p1:0`, `p1:14`, ...). Act with `agui browser-click <gui> <ref>`, `agui browser-type <gui> <ref> "text" --enter`, and `agui browser-nav <gui> <url>`.
+   - **Native Linux apps**: `agui open`, `agui click`, `agui set-value`, `agui type`, `agui key`, and `agui state` return focused `window:` geometry and live `--- screen ui ---` AT-SPI `<snapshot_id>:<row>` tokens. Click directly via `agui click <gui> --el s00000001:14` or fill via `agui set-value <gui> s00000001:11 "text"`.
+   - **Visual / canvas fallback**: `agui shot <gui> -o screen.png`, `agui zoom <gui> x1 y1 x2 y2 -o zoom.jpg`, `agui parse <gui>` (OCR/icons), and `agui click <gui> x y`.
+   - Act **one visual step at a time**, verify with `--- screen ui ---` / `--- browser ui ---` / `agui verify`, and always report the real observed result back to the user.
 6. **Run & test apps inside the VM**:
    - `agui exec <gui-name> "npm run dev" --cwd /path/to/app --bg --agent <your-id>` — run dev servers or desktop GUI apps inside the VM's `DISPLAY` (Windows paths like `C:\proj` auto-translate on WSL2).
    - `agui exec <gui-name> "pytest -q" --cwd /path/to/app --agent <your-id>` — run commands/tests synchronously and capture stdout/stderr/exit_code.

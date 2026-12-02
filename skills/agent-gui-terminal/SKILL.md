@@ -67,38 +67,47 @@ agui need-human <name> --agent <your-id> --reason "Please log into GitHub in Chr
    agui sync-back <name>
    ```
 
-## 3. Realtime Visual Observe -> Act -> Verify Loop (IMPORTANT)
+## 3. Trycua-Powered 3-Tier Grounded CUA Loop (IMPORTANT)
 
-Operate each mini-GUI interactively like a real user watching the screen in real time — never fire-and-forget blind chained GUI commands:
+`agui` maintains a **persistent `trycua/cua` (`cua-driver`) worker** per live mini-GUI so AT-SPI `element_token`s and `semantic_v2` browser refs stay live across turns. Prefer grounded refs over raw pixel coordinates whenever available:
 
-1. **One visual step at a time**: Avoid chaining `agui open ...; agui type ...; agui click ...` blindly in one shell command. Execute one meaningful step at a time so the user watches the cursor glide, windows focus, and text type live on screen.
-2. **Read the instant visual feedback after EVERY action**:
-   - `agui open`, `agui click`, `agui type`, `agui key`, and `agui state` automatically return the focused `window:` geometry and the live `--- screen ui ---` AT-SPI accessibility tree (buttons, inputs, labels, and live computed values such as a calculator display).
-   - `agui open` waits until the newly launched window maps, focuses it, and moves the cursor smoothly to it.
-3. **Inspect screenshots visually whenever needed**:
+1. **Tier 1 — Web Pages in Chrome (`semantic_v2` DOM refs — ZERO coordinate guessing)**:
    ```bash
-   agui shot <name> -o frame.png
+   agui browser-state <name>                                  # Inspect page + typed refs (p1:0, p1:14, ...)
+   agui browser-state <name> --query "search"                 # Filter refs semantically
+   agui browser-click <name> p1:14 --agent <your-id>          # Click exact DOM ref
+   agui browser-type <name> p1:14 "hello" --enter -a <id>     # Type into input ref & submit
+   agui browser-nav <name> "https://github.com" -a <id>       # Navigate bound tab & return fresh refs
    ```
-   Open `frame.png` with your image/file reader whenever visual layout, canvas graphics, or web content is not fully captured in `--- screen ui ---`.
-4. **Inspect windows, cursor, and `trycua` `cua-driver` tools**:
+2. **Tier 2 — Native Linux Desktop Apps (AT-SPI `element_token`s — ZERO coordinate guessing)**:
+   - `agui open`, `agui click`, `agui set-value`, `agui type`, `agui key`, and `agui state` return the focused `window:` geometry and live `--- screen ui ---` AT-SPI tree with numbered `<snapshot_id>:<row>` handles (e.g. `s00000001:14` = `toggle button "="`).
+   ```bash
+   agui open <name> --app calculator --agent <your-id>
+   agui click <name> --el s00000001:15 --agent <your-id>      # Click by AT-SPI element_token
+   agui set-value <name> s00000001:11 "2+5*10" -a <your-id>   # Atomically set input value
+   agui type <name> "2+5*10/100+35" --enter -a <your-id>      # Smooth natural typing
+   agui verify <name> '[{"element":{"exists":true,"selector":{"label_contains":"37.5"}}}]'
+   ```
+3. **Tier 3 — Visual / Canvas / Custom Surfaces (Screenshots, Zoom, OCR Parse, Coordinates)**:
+   ```bash
+   agui shot <name> -o frame.png                              # Full 1280x800 PNG screenshot
+   agui zoom <name> 200 100 600 400 -o detail.jpg             # Padded high-clarity region crop
+   agui parse <name>                                          # OCR text + icon regions via trycua
+   agui click <name> 640 400 --agent <your-id>                # Coordinate click when not in AT-SPI
+   agui scroll <name> -5 --x 640 --y 400 --agent <your-id>
+   agui drag <name> 200 200 600 400 --agent <your-id>
+   ```
+4. **One visual step at a time & always report observed results**:
+   - Avoid chaining blind `open` + `type` + `click` into one shell line; execute step by step so the user watches live cursor glide and typing in real time.
+   - Always read the returned `--- screen ui ---`, `--- browser ui ---`, or `frame.png` and report the real observed result back to the user.
+5. **Direct `trycua` `cua-driver` tools & CDP**:
    ```bash
    agui state <name>
    agui cua-doctor <name>
    agui cua <name> get_desktop_state --agent <your-id>
+   agui steps <name> '[{"tool":"click","arguments":{"element_token":"s00000001:15"}}]'
    ```
-5. **Act deterministically** (1280x800 default viewport, smooth Bezier cursor glide & natural typing cadence):
-   ```bash
-   agui open <name> --url https://github.com --agent <your-id>
-   agui open <name> --app calculator --agent <your-id>
-   agui click <name> 640 400 --agent <your-id>
-   agui type <name> "2+5*10" --enter --agent <your-id>
-   agui key <name> ctrl+l --agent <your-id>
-   agui scroll <name> -5 --x 640 --y 400 --agent <your-id>
-   agui drag <name> 200 200 600 400 --agent <your-id>
-   ```
-6. **Always verify and report the actual observed result**: Never tell the user you cannot see what happened — read the updated value from `--- screen ui ---` or `frame.png` (for example, `52` after entering `2+5*10` in Calculator) and report it directly.
-7. **Playwright / browser-use hybrid**:
-   - Every mini-GUI running Chrome exposes `cdp_url` (`http://127.0.0.1:<cdp_port>`) in `agui ls --json`, so browser-use agents can attach via CDP while humans still watch live in the dark-zinc dashboard!
+   - Every Chrome mini-GUI also exposes `cdp_url` (`http://127.0.0.1:<cdp_port>`) in `agui ls --json`.
 
 ## 4. Hyprland-Style Window Tiling & Fullscreen Control
 

@@ -13,6 +13,10 @@ This guide is embedded directly inside the CLI (`agui docs` / `agui skill`) so a
 | Run app / tests in VM | `agui exec <name> "npm run dev" --cwd /path/to/app --bg --agent codex-1` |
 | Tail VM app logs | `agui logs <name>` |
 | Hyprland tile / fullscreen | `agui window <name> tile -a codex-1` / `agui window <name> fullscreen -a codex-1` |
+| Inspect browser DOM (`semantic_v2`) | `agui browser-state <name>` (`--query "search"`) |
+| Grounded browser click / type / nav | `agui browser-click <name> p1:14` / `agui browser-type <name> p1:14 "hi" --enter` / `agui browser-nav <name> https://...` |
+| Grounded native element click / fill | `agui click <name> --el s00000001:14` / `agui set-value <name> s00000001:11 "text"` |
+| Zoom region / OCR parse / verify | `agui zoom <name> 100 100 500 400 -o zoom.jpg` / `agui parse <name>` / `agui verify <name> '[...]'` |
 | Capture screenshot | `agui shot <name> -o frame.png` |
 | Inspect windows + `trycua` | `agui state <name>` |
 | Call `trycua` driver tool | `agui cua <name> get_desktop_state --agent codex-1` |
