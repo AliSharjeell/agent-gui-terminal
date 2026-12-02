@@ -18,6 +18,9 @@ from pydantic import BaseModel
 from . import __version__, cua_bridge
 from .config import DAEMON_HOST, DAEMON_PORT
 from .models import (
+    BrowserClickRequest,
+    BrowserNavigateRequest,
+    BrowserTypeRequest,
     ClaimRequest,
     ClickRequest,
     DragRequest,
@@ -28,10 +31,14 @@ from .models import (
     OpenAppRequest,
     ReleaseRequest,
     ResumeHumanRequest,
+    RunStepsRequest,
     ScrollRequest,
+    SetValueRequest,
     SpawnRequest,
     TypeRequest,
+    VerifyStateRequest,
     WindowActionRequest,
+    ZoomRequest,
 )
 from .orchestrator import EventBus, GuiOrchestrator
 from .resources import ResourcePressureError
@@ -253,9 +260,114 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
                 req.y,
                 button=req.button,
                 clicks=req.clicks,
+                element_token=req.element_token,
+                pid=req.pid,
                 agent_id=req.agent_id,
                 smooth=req.smooth,
             )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/set-value")
+    def api_set_value(name: str, req: SetValueRequest) -> dict[str, Any]:
+        try:
+            return orch.set_value(
+                name,
+                req.element_token,
+                req.value,
+                pid=req.pid,
+                agent_id=req.agent_id,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/steps")
+    def api_run_steps(name: str, req: RunStepsRequest) -> dict[str, Any]:
+        try:
+            return orch.run_steps(
+                name,
+                req.steps,
+                observe=req.observe,
+                agent_id=req.agent_id,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/verify")
+    def api_verify(name: str, req: VerifyStateRequest) -> dict[str, Any]:
+        try:
+            return orch.verify_state(
+                name,
+                req.expect,
+                pid=req.pid,
+                window_id=req.window_id,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/zoom")
+    def api_zoom(name: str, req: ZoomRequest) -> Response:
+        try:
+            raw = orch.zoom_region(
+                name,
+                req.x1,
+                req.y1,
+                req.x2,
+                req.y2,
+                pid=req.pid,
+                window_id=req.window_id,
+            )
+            return Response(
+                content=raw,
+                media_type="image/jpeg",
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}/parse")
+    def api_parse(name: str) -> dict[str, Any]:
+        try:
+            return orch.parse_screen(name)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}/browser/state")
+    def api_browser_state(
+        name: str,
+        query: str | None = Query(default=None),
+        max_refs: int = Query(default=60),
+    ) -> dict[str, Any]:
+        try:
+            return orch.browser_state(name, query=query, max_refs=max_refs)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/browser/click")
+    def api_browser_click(name: str, req: BrowserClickRequest) -> dict[str, Any]:
+        try:
+            return orch.browser_click(name, req.ref, agent_id=req.agent_id)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/browser/type")
+    def api_browser_type(name: str, req: BrowserTypeRequest) -> dict[str, Any]:
+        try:
+            return orch.browser_type(
+                name,
+                req.ref,
+                req.text,
+                replace=req.replace,
+                enter=req.enter,
+                agent_id=req.agent_id,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/browser/navigate")
+    def api_browser_navigate(name: str, req: BrowserNavigateRequest) -> dict[str, Any]:
+        try:
+            return orch.browser_navigate(name, req.url, agent_id=req.agent_id)
         except Exception as exc:
             raise _map_error(exc)
 
