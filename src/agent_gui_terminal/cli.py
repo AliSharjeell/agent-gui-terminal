@@ -50,7 +50,13 @@ def _default_agent(agent: str | None) -> str | None:
 
 def _daemon_healthy() -> bool:
     try:
-        r = httpx.get(f"{DAEMON_URL}/api/health", timeout=1.5)
+        r = httpx.get(f"{DAEMON_URL}/api/ping", timeout=3.0)
+        if r.status_code == 200:
+            return True
+    except Exception:
+        pass
+    try:
+        r = httpx.get(f"{DAEMON_URL}/api/health", timeout=4.5)
         return r.status_code == 200
     except Exception:
         return False
