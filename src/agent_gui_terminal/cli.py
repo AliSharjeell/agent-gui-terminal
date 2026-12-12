@@ -1402,6 +1402,11 @@ def cmd_mcp() -> None:
 
 
 def main() -> None:
+    if is_windows():
+        # Windows pipes inherit the legacy code page, even for Unicode page text.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure") and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
     app()
 
 
