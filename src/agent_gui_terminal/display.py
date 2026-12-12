@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import desktop_theme
-from .config import DEFAULT_DEPTH, get_logs_dir
+from .config import DEFAULT_DEPTH, get_data_dir, get_logs_dir
 
 # Built-in lightweight Linux desktop test apps agents can launch
 BUILTIN_APPS: dict[str, list[str]] = {
@@ -478,7 +478,11 @@ def launch_browser(
         # Graceful fallback to chrome-lite if requested lightweight browser isn't installed
         engine = "chrome-lite"
 
-    browser_bin = find_browser_binary()
+    bundle = get_data_dir() / "openbua"
+    managed = bool(re.fullmatch(r"buabot-[a-z0-9-]+", session_name)) and all(
+        (bundle / item).is_file() for item in ("desktop.mjs", "dist/bot.html", "chrome-linux64/chrome")
+    ) and shutil.which("node") is not None
+    browser_bin = str(bundle / "chrome-linux64/chrome") if managed else find_browser_binary()
     if not browser_bin:
         raise RuntimeError(
             "No browser binary found (checked badwolf/surf/epiphany/chrome/chromium). Run 'agui setup' first."
@@ -494,6 +498,10 @@ def launch_browser(
         target_url=target_url,
         use_chrome_lite=use_chrome_lite,
     )
+    if managed:
+        cmd = ["node", str(bundle / "desktop.mjs"), session_name, *(
+            flag for flag in cmd[1:] if flag != "--disable-extensions"
+        )]
     return _spawn_bg(cmd, env, session_name, "browser", low_priority=use_chrome_lite)
 
 
