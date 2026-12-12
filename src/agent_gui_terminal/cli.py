@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import webbrowser
+from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
@@ -971,10 +972,16 @@ def cmd_browser_state(
             typer.echo(data.get("detail") or "")
 
 
+class ClickRoute(str, Enum):
+    trusted = "trusted"
+    dom_event = "dom_event"
+
+
 @app.command("browser-click")
 def cmd_browser_click(
     name: str = typer.Argument(...),
     ref: str = typer.Argument(..., help="Semantic browser ref from browser-state (e.g. p1:14)."),
+    input_route: ClickRoute = typer.Option(ClickRoute.trusted, "--input-route", help="Use dom_event for a verified element. Check the result after dispatch."),
     agent: Optional[str] = typer.Option(None, "--agent", "-a"),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
@@ -982,7 +989,7 @@ def cmd_browser_click(
     data = _api(
         "POST",
         f"/api/guis/{name}/browser/click",
-        json_body={"ref": ref, "agent_id": _default_agent(agent)},
+        json_body={"ref": ref, "input_route": input_route.value, "agent_id": _default_agent(agent)},
         timeout=25.0,
     )
     if json_out:
@@ -990,11 +997,13 @@ def cmd_browser_click(
     else:
         console.print(f"browser-click {ref} in {name}")
         if data.get("detail"):
-            console.print(f"[dim]{data['detail']}[/dim]")
+            typer.echo(data["detail"])
         if data.get("summary"):
             typer.echo("--- browser ui ---")
             typer.echo(data["summary"])
             typer.echo("--- end browser ---")
+    if data.get("ok") is False or str(data.get("detail", "")).lower().startswith("refused"):
+        raise typer.Exit(code=1)
 
 
 @app.command("browser-type")

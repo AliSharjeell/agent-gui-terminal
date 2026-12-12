@@ -221,13 +221,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "gui_browser_click",
-        "description": "Click a semantic_v2 browser ref (e.g. p1:14) inside the mini-GUI's Chrome tab.",
+        "description": "Click a browser ref. Default trusted. Only request dom_event for a verified target and check the resulting page.",
         "inputSchema": {
             "type": "object",
             "required": ["name", "ref"],
             "properties": {
                 "name": {"type": "string"},
                 "ref": {"type": "string"},
+                "input_route": {"type": "string", "enum": ["trusted", "dom_event"], "default": "trusted"},
                 "agent_id": {"type": "string"},
             },
         },
@@ -538,7 +539,7 @@ def _handle_tool_call(client: httpx.Client, tool_name: str, args: dict[str, Any]
         params = {"query": args.get("query"), "max_refs": int(args.get("max_refs", 60))}
     elif tool_name == "gui_browser_click":
         path = f"/api/guis/{args['name']}/browser/click"
-        payload = {"ref": args["ref"], "agent_id": args.get("agent_id")}
+        payload = {"ref": args["ref"], "input_route": args.get("input_route", "trusted"), "agent_id": args.get("agent_id")}
     elif tool_name == "gui_browser_type":
         path = f"/api/guis/{args['name']}/browser/type"
         payload = {
