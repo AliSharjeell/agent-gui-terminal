@@ -30,6 +30,21 @@ def test_format_browser_semantic_v2_filters_noise_and_formats_refs():
     assert "- (heading) Build and ship software" in summary
 
 
+def test_menu_after_long_page_is_visible_with_original_refs_in_a_small_budget():
+    refs = [{"ref": f"p4:{i}", "role": "button", "name": f"Action {i}"} for i in range(100)]
+    refs += [
+        {"ref": "p4:101", "role": "menuitem", "name": "Offscreen", "visibility": "offscreen"},
+        {"ref": "p4:102", "role": "menuitem", "name": "Save"},
+        {"ref": "p4:103", "role": "menuitem", "name": "Invite the profile owner to connect"},
+        {"ref": "p4:104", "role": "statictext", "name": "Connect"},
+    ]
+    summary = format_browser_semantic_v2({"refs": refs}, max_refs=3)
+    assert '[p4:103] menuitem "Invite the profile owner to connect"' in summary
+    assert summary.index("p4:102") < summary.index("p4:0")
+    assert "p4:101" not in summary
+    assert "3/104" in summary and "--query" in summary
+
+
 def test_extract_cua_helpers():
     resp = {
         "result": {

@@ -1006,6 +1006,29 @@ def _find_browser_window(display: str) -> dict[str, Any] | None:
     return None
 
 
+def summarize_browser_rows(rows: list[str], total: int, limit: int) -> list[str]:
+    """Keep menu items first even when a portal is at the end of the page."""
+    def priority(row: str) -> int:
+        role = row.partition("] ")[2].partition(" ")[0].lower()
+        if row.endswith((" (offscreen)", " (hidden)")):
+            return 4
+        if role in {"menuitem", "menuitemradio", "menuitemcheckbox", "dialog", "alertdialog"}:
+            return 0
+        if role in {"statictext", "image", "paragraph", "generic", "figure"}:
+            return 3
+        if role == "option" and row.endswith(" (unknown)"):
+            return 4
+        return 2 if ' "" ' in row else 1
+
+    selected = sorted(rows, key=priority)[:max(1, limit)]
+    if not selected:
+        return []
+    result = [f"interactive refs ({len(selected)}/{total}):", *selected]
+    if len(selected) < total:
+        result.append("Partial view. Search all controls with browser-state NAME --query LABEL before concluding a control is missing.")
+    return result
+
+
 def format_browser_semantic_v2(
     structured: dict[str, Any],
     *,
@@ -1038,12 +1061,7 @@ def format_browser_semantic_v2(
         val_tag = f' value="{str(val)[:60]}"' if val not in (None, "") else ""
         act_tag = f" [{','.join(actions)}]" if actions else ""
         actionable.append(f'  [{ref}] {role} "{name[:80]}"{val_tag}{act_tag}{vis_tag}')
-        if len(actionable) >= max_refs:
-            break
-
-    if actionable:
-        lines.append(f"interactive refs ({len(actionable)}/{len(refs)}):")
-        lines.extend(actionable)
+    lines.extend(summarize_browser_rows(actionable, len(refs), max_refs))
 
     content_refs = structured.get("content_refs") or []
     content_lines: list[str] = []
