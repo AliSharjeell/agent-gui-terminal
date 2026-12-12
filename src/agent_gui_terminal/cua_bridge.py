@@ -1173,6 +1173,7 @@ def cua_browser_click(
     ref: str,
     *,
     session_name: str | None = None,
+    input_route: str = "trusted",
 ) -> dict[str, Any]:
     """Click a `semantic_v2` browser ref (e.g. `p1:14`) inside the mini-GUI's Chrome tab."""
     session = _cua_pool.get(display, dbus_address)
@@ -1183,6 +1184,7 @@ def cua_browser_click(
             "target_id": binding["target_id"],
             "tab_id": binding["tab_id"],
             "ref": ref,
+            "input_route": input_route,
             "delivery_mode": "foreground",
             "session": binding["session"],
         },
@@ -1190,9 +1192,10 @@ def cua_browser_click(
     )
     text = extract_cua_text(resp)
     sc = extract_cua_structured(resp)
-    if _is_cua_error(resp):
+    refused = text.lower().startswith("refused") or sc.get("status") == "refused"
+    if _is_cua_error(resp) and not refused:
         raise RuntimeError(text or "browser_click failed")
-    return {"ref": ref, "detail": text, "structured": sc}
+    return {"ok": not refused, "ref": ref, "detail": text, "structured": sc}
 
 
 def cua_browser_type(

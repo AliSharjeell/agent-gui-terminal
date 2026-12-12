@@ -157,6 +157,7 @@ class ZoomRequest(BaseModel):
 
 class BrowserClickRequest(BaseModel):
     ref: str
+    input_route: Literal["trusted", "dom_event"] = "trusted"
     agent_id: str | None = None
 
 

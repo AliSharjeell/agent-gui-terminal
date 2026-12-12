@@ -678,6 +678,7 @@ class GuiOrchestrator:
         ref: str,
         *,
         agent_id: str | None = None,
+        input_route: str = "trusted",
     ) -> dict[str, Any]:
         session = self.store.assert_and_touch_lease(name, agent_id, f"browser_click({ref})")
         if self.dry_run:
@@ -688,6 +689,7 @@ class GuiOrchestrator:
             session.display,
             session.dbus_address,
             ref,
+            input_route=input_route,
             session_name=session.name,
         )
         time.sleep(0.2)

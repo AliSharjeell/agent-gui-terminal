@@ -346,7 +346,7 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     @app.post("/api/guis/{name}/browser/click")
     def api_browser_click(name: str, req: BrowserClickRequest) -> dict[str, Any]:
         try:
-            return orch.browser_click(name, req.ref, agent_id=req.agent_id)
+            return orch.browser_click(name, req.ref, agent_id=req.agent_id, input_route=req.input_route)
         except Exception as exc:
             raise _map_error(exc)
 
