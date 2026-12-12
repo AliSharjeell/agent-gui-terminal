@@ -178,3 +178,41 @@ def test_cli_scroll_accepts_negative_delta_and_flags(monkeypatch) -> None:
     r4 = runner.invoke(cli.app, ["scroll", "buabot-atlas", "--up", "4"])
     assert r4.exit_code == 0, r4.output
     assert calls[-1]["body"]["delta_y"] == 4
+
+
+def test_browser_click_route_and_refusal(monkeypatch):
+    calls = []
+
+    def fake_api(method, path, *, json_body=None, **kwargs):
+        calls.append(json_body)
+        return {"ok": False, "detail": "refused (browser_input_trust_unavailable): covered", "summary": "new refs"}
+
+    monkeypatch.setattr(cli, "_api", fake_api)
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["browser-click", "demo", "p5:20", "--input-route", "dom_event", "--agent", "qa"])
+    assert calls == [{"ref": "p5:20", "input_route": "dom_event", "agent_id": "qa"}], result.output
+    assert result.exit_code == 1
+    assert "new refs" in result.output
+    result = runner.invoke(cli.app, ["browser-click", "demo", "p6:44", "--json"])
+    assert calls[-1]["input_route"] == "trusted"
+    assert result.exit_code == 1
+    runner.invoke(cli.app, ["browser-click", "demo", "p6:44", "--input-route", "invalid"])
+    assert len(calls) == 2
+
+
+def test_browser_click_forwards_route_and_preserves_refusal(monkeypatch):
+    from agent_gui_terminal import cua_bridge
+
+    class Driver:
+        def call_tool(self, name, args, **kwargs):
+            assert name == "browser_click"
+            assert args["ref"] == "p5:20"
+            assert args["input_route"] == "dom_event"
+            assert args["target_id"] == "window" and args["tab_id"] == "tab"
+            return {"result": {"content": [{"type": "text", "text": "refused (covered): no click"}]}}
+
+    monkeypatch.setattr(cua_bridge._cua_pool, "get", lambda *_: Driver())
+    monkeypatch.setattr(cua_bridge, "cua_browser_bind", lambda *a, **kw: {"target_id": "window", "tab_id": "tab", "session": "demo"})
+    result = cua_bridge.cua_browser_click(":101", None, "p5:20", input_route="dom_event")
+    assert result["ok"] is False
+    assert "refused" in result["detail"]
