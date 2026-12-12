@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -949,6 +950,29 @@ def cmd_parse(
             _print_json(data)
 
 
+def _browser_snapshot(name: str, query: str | None, limit: int) -> dict[str, Any]:
+    from .cua_bridge import summarize_browser_rows
+
+    # A running older daemon may cut off portals before ordering the refs.
+    data = _api("GET", f"/api/guis/{name}/browser/state",
+                params={"query": query, "max_refs": max(limit, 512)}, timeout=25.0)
+    summary = data.get("summary") or ""
+    lines = summary.splitlines()
+    for start, line in enumerate(lines):
+        match = re.fullmatch(r"interactive refs \((\d+)/(\d+)\):", line)
+        if not match:
+            continue
+        stop = start + 1 + int(match[1])
+        rows = lines[start + 1:stop]
+        if stop < len(lines) and lines[stop].startswith("Partial view."):
+            stop += 1
+        data["summary"] = "\n".join([
+            *lines[:start], *summarize_browser_rows(rows, int(match[2]), limit), *lines[stop:],
+        ])
+        break
+    return data
+
+
 @app.command("browser-state")
 def cmd_browser_state(
     name: str = typer.Argument(...),
@@ -957,12 +981,7 @@ def cmd_browser_state(
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
     """Inspect Chrome tab via trycua semantic_v2 and print typed interactive refs (p1:0, p1:14, ...)."""
-    data = _api(
-        "GET",
-        f"/api/guis/{name}/browser/state",
-        params={"query": query, "max_refs": max_refs},
-        timeout=25.0,
-    )
+    data = _browser_snapshot(name, query, max_refs)
     if json_out:
         _print_json(data)
     else:
@@ -992,6 +1011,15 @@ def cmd_browser_click(
         json_body={"ref": ref, "input_route": input_route.value, "agent_id": _default_agent(agent)},
         timeout=25.0,
     )
+    summary = data.get("summary") or ""
+    clipped = re.search(r"interactive refs \((\d+)/(\d+)\)", summary)
+    if not summary or (clipped and int(clipped[1]) < int(clipped[2]) and "Partial view." not in summary):
+        try:
+            snapshot = _browser_snapshot(name, None, 45)
+            data["summary"] = snapshot.get("summary")
+            data["page"] = snapshot.get("page")
+        except typer.Exit:
+            data["summary"] = "Page check failed. Inspect browser-state or take a screenshot before repeating any action."
     if json_out:
         _print_json(data)
     else:

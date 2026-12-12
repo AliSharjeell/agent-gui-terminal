@@ -180,6 +180,24 @@ def test_cli_scroll_accepts_negative_delta_and_flags(monkeypatch) -> None:
     assert calls[-1]["body"]["delta_y"] == 4
 
 
+def test_browser_click_recovers_missing_feedback_from_running_daemon(monkeypatch):
+    calls = []
+    def api(method, path, **kwargs):
+        calls.append(method)
+        if method == "POST":
+            return {"ok": True, "detail": "dispatched"}
+        rows = [f'  [p3:{i}] statictext "Text {i}" [click]' for i in range(90)]
+        rows.append('  [p3:103] menuitem "Invite profile owner" [click]')
+        return {"summary": "page: Profile\ninteractive refs (91/91):\n" + "\n".join(rows), "refs_count": 91}
+
+    monkeypatch.setattr(cli, "_api", api)
+    result = CliRunner().invoke(cli.app, ["browser-click", "demo", "p2:21"])
+    assert result.exit_code == 0, result.output
+    assert calls == ["POST", "GET"]
+    assert '[p3:103] menuitem "Invite profile owner"' in result.output
+    assert "Text 89" not in result.output
+
+
 def test_browser_click_route_and_refusal(monkeypatch):
     calls = []
 
