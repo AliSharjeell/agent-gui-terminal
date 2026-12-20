@@ -285,14 +285,23 @@ def list_android_devices() -> dict[str, Any]:
     }
 
 
-def start_android_avd(avd_name: str, *, lightweight: bool = True) -> dict[str, Any]:
-    """Boot an installed Android AVD with fast, low-overhead flags."""
+def start_android_avd(avd_name: str, *, lightweight: bool = True, ram_mb: int = 1536) -> dict[str, Any]:
+    """Boot an installed Android AVD with minimal-RAM, smooth GPU-accelerated flags."""
     sdk = find_android_sdk()
     if not sdk["emulator"]:
         raise RuntimeError("Android emulator binary not found. Install Android SDK emulator first.")
     cmd = [sdk["emulator"], "-avd", avd_name, "-gpu", "auto"]
     if lightweight:
-        cmd.extend(["-no-boot-anim", "-no-audio", "-no-snapshot-save"])
+        cmd.extend([
+            "-memory",
+            str(max(1024, min(4096, int(ram_mb)))),
+            "-cores",
+            "2",
+            "-no-boot-anim",
+            "-no-audio",
+            "-no-metrics",
+            "-no-snapshot-save",
+        ])
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -300,7 +309,7 @@ def start_android_avd(avd_name: str, *, lightweight: bool = True) -> dict[str, A
         stderr=subprocess.DEVNULL,
         start_new_session=(os.name == "posix"),
     )
-    return {"ok": True, "avd_name": avd_name, "pid": proc.pid, "lightweight": lightweight}
+    return {"ok": True, "avd_name": avd_name, "pid": proc.pid, "lightweight": lightweight, "ram_mb": ram_mb}
 
 
 def stop_android_device(serial: str) -> dict[str, Any]:
@@ -316,7 +325,7 @@ def create_lightweight_android_avd(
     *,
     name: str = DEFAULT_LIGHTWEIGHT_AVD,
     system_image: str = DEFAULT_LIGHTWEIGHT_IMAGE,
-    ram_mb: int = 2048,
+    ram_mb: int = 1536,
 ) -> dict[str, Any]:
     """Download a lightweight x86_64 Android system image and create a fast 720x1280 AVD."""
     sdk = find_android_sdk()
