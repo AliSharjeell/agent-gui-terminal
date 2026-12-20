@@ -609,6 +609,22 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
         except Exception as exc:
             raise _map_error(exc)
 
+    @app.post("/api/guis/{name}/openbua")
+    def api_openbua_command(name: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            agent_id = body.get("agent_id")
+            payload = {
+                "op": body.get("op"),
+                "args": body.get("args") if isinstance(body.get("args"), dict) else {},
+            }
+            return orch.openbua_command(
+                name,
+                payload,
+                agent_id=str(agent_id) if agent_id else None,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
     @app.post("/api/guis/{name}/drag")
     def api_drag(name: str, req: DragRequest) -> dict[str, Any]:
         try:
