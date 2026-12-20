@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
+import urllib.error
+import urllib.request
 import uuid
+from pathlib import Path
 from typing import Any, Callable
 
 from . import cua_bridge, display as display_mgr, macos_bridge, resources as res_mgr, window_mgr
@@ -796,7 +800,7 @@ class GuiOrchestrator:
             if point != before and point != (0, 0):
                 self._emit_cursor(name, *point, "click", label=f"Browser click {ref}")
         if res.get("ok"):
-            time.sleep(0.075)
+            time.sleep(0.025)
         try:
             snap = cua_bridge.cua_browser_state(
                 session.display,
@@ -837,7 +841,7 @@ class GuiOrchestrator:
         )
         if enter:
             self._emit_cursor(name, session.width // 2, session.height // 2, "key", key="Return", label="Return")
-        time.sleep(0.25)
+        time.sleep(0.04)
         try:
             snap = cua_bridge.cua_browser_state(
                 session.display,
@@ -871,7 +875,7 @@ class GuiOrchestrator:
         )
         self.store.update_active_app(name, url)
         self.events.publish("session_updated", {"session": self.store.get(name).to_public_dict()})
-        time.sleep(0.35)
+        time.sleep(0.15)
         try:
             snap = cua_bridge.cua_browser_state(
                 session.display,
@@ -884,6 +888,86 @@ class GuiOrchestrator:
         except Exception:
             pass
         return {"ok": True, "name": name, **res}
+
+    def openbua_command(
+        self,
+        name: str,
+        payload: dict[str, Any],
+        *,
+        agent_id: str | None = None,
+        timeout: float = 47.0,
+    ) -> dict[str, Any]:
+        """Forward an OpenBUA command directly to the session's local HTTP relay without spawning Node."""
+        self.store.assert_and_touch_lease(name, agent_id, f"openbua({payload.get('op', 'tool')})")
+        if not re.match(r"^(?:buabot|macos|agui)-[a-z0-9-]+$", name):
+            raise ValueError("Invalid desktop session name for OpenBUA.")
+        if self.dry_run:
+            return {"ok": True, "value": {"dry_run": True, "op": payload.get("op")}}
+
+        cfg_path = Path.home() / ".agent-gui-terminal" / "openbua" / "sessions" / name / "desktop.json"
+        deadline = time.monotonic() + 6.5
+        problem = (
+            "The desktop is running, but its browser was launched without OpenBUA. "
+            "Restart the desktop with the updated launcher."
+        )
+        conn: tuple[int, str] | None = None
+        while time.monotonic() < deadline:
+            try:
+                raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                port = int(raw.get("port") or 0)
+                token = str(raw.get("token") or "")
+                if raw.get("scope") != name or port <= 0 or not token:
+                    raise ValueError("invalid desktop.json")
+                problem = "The desktop is running, but the OpenBUA browser has stopped. Restart the mini-desktop."
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/health",
+                    headers={"Authorization": f"Bearer {token}"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=1.0) as resp:
+                    if resp.status == 200:
+                        health = json.loads(resp.read().decode("utf-8", errors="replace"))
+                        if health.get("extensionConnected"):
+                            conn = (port, token)
+                            break
+                        problem = (
+                            "Chrome is running, but the pinned OpenBUA tab is disconnected. "
+                            "Reopen that tab or restart the mini-desktop."
+                        )
+            except Exception:
+                pass
+            time.sleep(0.05)
+
+        if conn is None:
+            return {"error": problem}
+
+        port, token = conn
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/command",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=max(2.0, min(float(timeout), 55.0))) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(data, dict):
+                    return data
+                return {"value": data}
+        except urllib.error.HTTPError as exc:
+            try:
+                err_data = json.loads(exc.read().decode("utf-8", errors="replace"))
+                if isinstance(err_data, dict) and err_data.get("error"):
+                    return err_data
+            except Exception:
+                pass
+            return {"error": f"OpenBUA rejected the browser command (HTTP {exc.code})."}
+        except Exception:
+            return {"error": "OpenBUA lost the connection. Check the page before repeating the action."}
 
     def drag(
         self,
