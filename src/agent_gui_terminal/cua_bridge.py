@@ -85,20 +85,17 @@ def move_mouse(
 
     if smooth and dist >= 16:
         steps = min(7, max(3, int(dist // 140) + 3))
+        cmd = ["xdotool"]
         for i in range(1, steps + 1):
             t = i / steps
             # Cubic ease-out for natural glide with negligible CPU cost
             eased = 1.0 - (1.0 - t) ** 3
             nx = int(round(cur_x + (x - cur_x) * eased))
             ny = int(round(cur_y + (y - cur_y) * eased))
-            subprocess.run(
-                ["xdotool", "mousemove", str(nx), str(ny)],
-                env=env,
-                check=False,
-                timeout=2,
-            )
+            cmd.extend(["mousemove", str(nx), str(ny)])
             if i < steps:
-                time.sleep(0.011)
+                cmd.extend(["sleep", "0.011"])
+        subprocess.run(cmd, env=env, check=True, timeout=2)
     else:
         subprocess.run(
             ["xdotool", "mousemove", str(x), str(y)],
@@ -167,19 +164,19 @@ def scroll(
 ) -> dict[str, Any]:
     env = _build_env(display)
     if x is not None and y is not None:
-        move_mouse(display, x, y, smooth=False)
+        move_mouse(display, x, y, smooth=True)
+    cx, cy = (x, y) if (x is not None and y is not None) else get_mouse_location(display)
+    if on_step:
+        on_step(cx, cy, "scroll")
     # X11 scroll buttons: 4 = wheel up, 5 = wheel down
     btn = "4" if delta_y > 0 else "5"
     steps = max(1, min(30, abs(delta_y)))
     subprocess.run(
-        ["xdotool", "click", "--repeat", str(steps), "--delay", "25", btn],
+        ["xdotool", "click", "--repeat", str(steps), "--delay", "16", btn],
         env=env,
         check=True,
         timeout=4,
     )
-    cx, cy = (x, y) if (x is not None and y is not None) else get_mouse_location(display)
-    if on_step:
-        on_step(cx, cy, "scroll")
     return {"x": cx, "y": cy, "delta_y": delta_y}
 
 

@@ -684,7 +684,7 @@ class GuiOrchestrator:
         if self.dry_run:
             self._emit_cursor(name, session.width // 2, session.height // 2, "click", label=f"Click {ref}")
             return {"ok": True, "name": name, "ref": ref, "dry_run": True}
-        self._emit_cursor(name, session.width // 2, session.height // 2, "click", label=f"Browser click {ref}")
+        before = cua_bridge.get_mouse_location(session.display) if input_route == "trusted" else None
         res = cua_bridge.cua_browser_click(
             session.display,
             session.dbus_address,
@@ -692,7 +692,13 @@ class GuiOrchestrator:
             input_route=input_route,
             session_name=session.name,
         )
-        time.sleep(0.2)
+        # DOM dispatch does not move X11. Never manufacture a center click.
+        if res.get("ok") and before is not None:
+            point = cua_bridge.get_mouse_location(session.display)
+            if point != before and point != (0, 0):
+                self._emit_cursor(name, *point, "click", label=f"Browser click {ref}")
+        if res.get("ok"):
+            time.sleep(0.075)
         try:
             snap = cua_bridge.cua_browser_state(
                 session.display,
@@ -836,7 +842,7 @@ class GuiOrchestrator:
                     label=f"Scroll {direction}",
                 ),
             )
-            time.sleep(0.15)
+            time.sleep(0.045)
         else:
             self._emit_cursor(
                 name,
