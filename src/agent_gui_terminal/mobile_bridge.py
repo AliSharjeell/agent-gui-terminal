@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import platform
 import re
@@ -615,3 +616,159 @@ def ios_type(session: GuiSession, udid: str, text: str) -> dict[str, Any]:
     cmd = f"idb ui text --udid {q_udid} {shlex.quote(text)}"
     res = macos_bridge.macos_exec(session, cmd, timeout=8.0)
     return {"ok": res["ok"], "udid": udid, "typed_chars": len(text), "stderr": res["stderr"].strip()}
+
+
+# ---- Physical USB iPhone support on Windows / macOS / Linux ----
+
+
+def _find_pymobiledevice3() -> list[str] | None:
+    bin_path = shutil.which("pymobiledevice3") or shutil.which("pymobiledevice3.exe")
+    if bin_path:
+        return [bin_path]
+    # Check Windows user Python / agui venv from WSL or Windows
+    for cand in (
+        Path.home() / ".agent-gui-terminal" / "venv" / "bin" / "pymobiledevice3",
+        Path.home() / ".agent-gui-terminal" / "win-venv" / "Scripts" / "pymobiledevice3.exe",
+    ):
+        if cand.exists():
+            return [str(cand)]
+    if _is_wsl():
+        for child in Path("/mnt/c/Users").iterdir() if Path("/mnt/c/Users").exists() else []:
+            cand = child / ".agent-gui-terminal" / "win-venv" / "Scripts" / "pymobiledevice3.exe"
+            if cand.exists():
+                return [str(cand)]
+    return None
+
+
+def list_physical_ios_devices() -> dict[str, Any]:
+    """Scan physical USB-connected iPhones/iPads on Windows/macOS/Linux via pymobiledevice3 or libimobiledevice."""
+    devices: list[dict[str, Any]] = []
+    pmd3 = _find_pymobiledevice3()
+    if pmd3:
+        res = _run_tool([*pmd3, "usbmux", "list", "--no-color"], timeout=6.0)
+        if res.returncode == 0 and res.stdout.strip():
+            try:
+                parsed = json.loads(res.stdout)
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        udid = str(item.get("UniqueDeviceID") or item.get("Identifier") or "").strip()
+                        if not udid:
+                            continue
+                        devices.append(
+                            {
+                                "id": f"ios-usb:{udid}",
+                                "udid": udid,
+                                "platform": "ios",
+                                "kind": "physical",
+                                "transport": "usb",
+                                "name": str(item.get("DeviceName") or item.get("ProductType") or "iPhone"),
+                                "runtime": f"iOS {item.get('ProductVersion', '')}".strip(),
+                                "state": "Connected",
+                                "online": True,
+                                "harness": "pymobiledevice3",
+                            }
+                        )
+            except json.JSONDecodeError:
+                pass
+        return {
+            "ok": True,
+            "tool": "pymobiledevice3",
+            "installed": True,
+            "devices": devices,
+            "count": len(devices),
+            "install_hint": "Plug in your iPhone via USB, tap Trust This Computer, and enable Developer Mode.",
+        }
+
+    idevice_id = shutil.which("idevice_id") or shutil.which("idevice_id.exe")
+    if idevice_id:
+        res = _run_tool([idevice_id, "-l"], timeout=5.0)
+        if res.returncode == 0:
+            for udid in (ln.strip() for ln in res.stdout.splitlines() if ln.strip()):
+                devices.append(
+                    {
+                        "id": f"ios-usb:{udid}",
+                        "udid": udid,
+                        "platform": "ios",
+                        "kind": "physical",
+                        "transport": "usb",
+                        "name": f"iPhone ({udid[:8]})",
+                        "runtime": "iOS USB",
+                        "state": "Connected",
+                        "online": True,
+                        "harness": "libimobiledevice",
+                    }
+                )
+        return {
+            "ok": True,
+            "tool": "libimobiledevice",
+            "installed": True,
+            "devices": devices,
+            "count": len(devices),
+            "install_hint": "Plug in your iPhone via USB and tap Trust This Computer.",
+        }
+
+    return {
+        "ok": True,
+        "tool": None,
+        "installed": False,
+        "devices": [],
+        "count": 0,
+        "install_hint": (
+            "To connect a physical iPhone directly on Windows via USB, install Apple Devices (Microsoft Store) "
+            "and run: pip install pymobiledevice3 (then enable Developer Mode on your iPhone)."
+        ),
+    }
+
+
+def physical_ios_screenshot_bytes(udid: str, *, fmt: str = "jpeg", max_width: int | None = 480, quality: int = 72) -> bytes:
+    """Capture a lightweight JPEG frame from a USB-connected iPhone via pymobiledevice3 or idevicescreenshot."""
+    import tempfile
+
+    pmd3 = _find_pymobiledevice3()
+    idevice_shot = shutil.which("idevicescreenshot") or shutil.which("idevicescreenshot.exe")
+    if not pmd3 and not idevice_shot:
+        raise RuntimeError("Install pymobiledevice3 (pip install pymobiledevice3) to capture USB iPhone frames.")
+
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tmp_path = Path(tf.name)
+    try:
+        if pmd3:
+            res = _run_tool([*pmd3, "developer", "dvt", "screenshot", "--udid", udid, str(tmp_path)], timeout=12.0)
+        else:
+            res = _run_tool([str(idevice_shot), "-u", udid, str(tmp_path)], timeout=12.0)
+        if res.returncode != 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
+            raise RuntimeError(f"USB iPhone screenshot failed: {(res.stderr or res.stdout).strip()}")
+        raw = tmp_path.read_bytes()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    try:
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(raw))
+        if max_width and img.width > max_width:
+            ratio = max_width / float(img.width)
+            img = img.resize((max_width, max(1, int(img.height * ratio))), Image.Resampling.BILINEAR)
+        out = io.BytesIO()
+        if fmt.lower() in ("jpg", "jpeg"):
+            img.convert("RGB").save(out, format="JPEG", quality=quality, optimize=True)
+        else:
+            img.save(out, format="PNG", optimize=True)
+        return out.getvalue()
+    except Exception:
+        return raw
+
+
+def physical_ios_launch_app(udid: str, bundle_id: str) -> dict[str, Any]:
+    """Launch an installed iOS app by bundle ID on a USB-connected iPhone via pymobiledevice3."""
+    pmd3 = _find_pymobiledevice3()
+    if not pmd3:
+        raise RuntimeError("Install pymobiledevice3 (pip install pymobiledevice3) to launch apps on a USB iPhone.")
+    res = _run_tool([*pmd3, "developer", "dvt", "launch", "--udid", udid, bundle_id], timeout=12.0)
+    return {
+        "ok": res.returncode == 0,
+        "udid": udid,
+        "opened": bundle_id,
+        "stdout": res.stdout.strip(),
+        "stderr": res.stderr.strip(),
+    }
