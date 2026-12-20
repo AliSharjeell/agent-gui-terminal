@@ -586,10 +586,66 @@ def cmd_master(
         )
 
 
+@app.command("platforms")
+def cmd_platforms(json_out: bool = typer.Option(False, "--json")) -> None:
+    """List available OS desktop backends (Linux, macOS via WSM, Native macOS, Windows + WacOS)."""
+    data = _api("GET", "/api/platforms")
+    if json_out:
+        _print_json(data)
+        return
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("OS ID")
+    table.add_column("LABEL")
+    table.add_column("STATUS")
+    table.add_column("CAPABILITIES", style="dim")
+    for p in data.get("platforms", []):
+        st = (
+            "[green]ready[/green]"
+            if p.get("running")
+            else ("[yellow]installed (stopped)[/yellow]" if p.get("installed") else "[dim]not installed[/dim]")
+        )
+        table.add_row(p["id"], p["label"], st, ", ".join(p.get("capabilities", [])))
+    console.print(table)
+
+
+@app.command("simulators")
+def cmd_simulators(
+    name: str = typer.Argument(..., help="macOS session name."),
+    boot: Optional[str] = typer.Option(None, "--boot", help="Boot a simulator by UDID or device name (e.g. 'iPhone 16 Pro')."),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """List or boot Xcode iOS Simulators inside a macOS (WSM or native) session."""
+    if boot:
+        data = _api("POST", f"/api/guis/{name}/simulators/boot", json_body={"device": boot, "open_app": True})
+        if json_out:
+            _print_json(data)
+            return
+        console.print(f"booted simulator {data.get('udid') or boot} in {name}")
+        return
+    data = _api("GET", f"/api/guis/{name}/simulators")
+    if json_out:
+        _print_json(data)
+        return
+    if not data.get("ok"):
+        console.print(f"[red]{data.get('error') or 'Unable to list simulators'}[/red]")
+        raise typer.Exit(code=1)
+    for d in data.get("devices", []):
+        console.print(f"{d.get('state'):<10}  {d.get('name'):<28}  {d.get('runtime'):<16}  {d.get('udid')}")
+
+
 @app.command("spawn")
 def cmd_spawn(
     name: Optional[str] = typer.Argument(None, help="Optional GUI name (auto-generated if omitted)."),
     agent: Optional[str] = typer.Option(None, "--agent", "-a", help="Exclusive agent ID leasing this GUI."),
+    os_platform: str = typer.Option(
+        "linux",
+        "--os",
+        help="Desktop OS backend: linux | macos-wsm | macos-native | windows-wacos.",
+    ),
+    ssh_host: Optional[str] = typer.Option(None, "--ssh-host", help="Optional SSH host for macos-native / macos-wsm."),
+    ssh_port: Optional[int] = typer.Option(None, "--ssh-port", help="Optional SSH port (default 2222 for WSM, 22 for macos-native)."),
+    ssh_user: Optional[str] = typer.Option(None, "--ssh-user", help="Optional SSH username (default 'wsm' for WSM)."),
+    ssh_key: Optional[str] = typer.Option(None, "--ssh-key", help="Optional SSH private key path."),
     width: int = typer.Option(1280, "--width"),
     height: int = typer.Option(800, "--height"),
     from_master: bool = typer.Option(True, "--from-master/--fresh", help="Clone logged-in Chrome sessions from master."),
@@ -611,10 +667,10 @@ def cmd_spawn(
         help="Override the low-RAM OOM guardrail (use with caution on 1 GB VMs).",
     ),
     url: Optional[str] = typer.Option(None, "--url", help="Initial URL to open."),
-    app_name: Optional[str] = typer.Option(None, "--app", help="Launch a desktop app instead (galculator, mousepad, xterm, xcalc)."),
+    app_name: Optional[str] = typer.Option(None, "--app", help="Launch a desktop app instead (galculator, mousepad, xterm, xcalc, Xcode, Simulator)."),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
-    """Spawn a new isolated mini-GUI (auto-adapts to low-RAM VMs and pre-clones sessions from master)."""
+    """Spawn a new isolated mini-GUI (Linux X11, macOS via WSM, Native macOS, or Windows + WacOS)."""
     agent_id = _default_agent(agent)
     data = _api(
         "POST",
@@ -622,6 +678,11 @@ def cmd_spawn(
         json_body={
             "name": name,
             "agent_id": agent_id,
+            "os_platform": os_platform,
+            "ssh_host": ssh_host,
+            "ssh_port": ssh_port,
+            "ssh_user": ssh_user,
+            "ssh_key": ssh_key,
             "width": width,
             "height": height,
             "from_master": from_master,
