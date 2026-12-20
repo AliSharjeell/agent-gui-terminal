@@ -76,6 +76,13 @@ def _wsl_windows_host_ip() -> str:
 _APPDATA_CACHE: tuple[float, list[Path]] | None = None
 
 
+def _safe_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 def _windows_local_appdata_dirs() -> list[Path]:
     """Return candidate Windows %LOCALAPPDATA% directories (cached 30s to avoid WSL 9P stat stalls)."""
     global _APPDATA_CACHE
@@ -85,21 +92,25 @@ def _windows_local_appdata_dirs() -> list[Path]:
     dirs: list[Path] = []
     if platform.system() == "Windows":
         raw = os.environ.get("LOCALAPPDATA")
-        if raw and Path(raw).exists():
+        if raw and _safe_exists(Path(raw)):
             dirs.append(Path(raw))
         fallback = Path.home() / "AppData" / "Local"
-        if fallback.exists() and fallback not in dirs:
+        if _safe_exists(fallback) and fallback not in dirs:
             dirs.append(fallback)
         _APPDATA_CACHE = (now, dirs)
         return list(dirs)
     if _is_wsl():
         users_root = Path("/mnt/c/Users")
-        if users_root.exists():
-            for child in users_root.iterdir():
+        if _safe_exists(users_root):
+            try:
+                children = list(users_root.iterdir())
+            except OSError:
+                children = []
+            for child in children:
                 if child.name.lower() in ("public", "default", "default user", "all users"):
                     continue
                 local = child / "AppData" / "Local"
-                if local.exists():
+                if _safe_exists(local):
                     dirs.append(local)
     _APPDATA_CACHE = (now, dirs)
     return list(dirs)
@@ -115,7 +126,7 @@ def detect_wsm() -> dict[str, Any]:
         cfg_dir = local_app / "WSM"
         root_txt = cfg_dir / "root.txt"
         candidates: list[Path] = []
-        if root_txt.exists():
+        if _safe_exists(root_txt):
             try:
                 raw_root = root_txt.read_text(encoding="utf-8", errors="ignore").strip()
                 if raw_root:
@@ -129,23 +140,23 @@ def detect_wsm() -> dict[str, Any]:
                 pass
         candidates.extend([local_app / "Programs" / "WSM", cfg_dir])
         for cand in candidates:
-            if cand.exists():
+            if _safe_exists(cand):
                 wsm_root = cand
                 for exe_rel in ("wsm.exe", "bin/wsm.exe", "wsmd.exe", "bin/wsmd.exe"):
                     exe_path = cand / exe_rel
-                    if exe_path.exists():
+                    if _safe_exists(exe_path):
                         wsm_exe = exe_path
                         break
                 if wsm_exe:
                     break
         for key_name in ("wsm_ed25519", "id_ed25519", "wsm_rsa", "id_rsa"):
             kp = cfg_dir / key_name
-            if kp.exists():
+            if _safe_exists(kp):
                 ssh_key = kp
                 break
             if wsm_root:
                 kp2 = wsm_root / "runtime" / "ssh" / key_name
-                if kp2.exists():
+                if _safe_exists(kp2):
                     ssh_key = kp2
                     break
 
@@ -193,7 +204,7 @@ def detect_wacos() -> dict[str, Any]:
     for local_app in _windows_local_appdata_dirs():
         for rel in ("WacOS", "Programs/WacOS"):
             cand = local_app / rel
-            if cand.exists():
+            if _safe_exists(cand):
                 wacos_root = cand
                 break
         if wacos_root:

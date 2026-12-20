@@ -55,13 +55,20 @@ def _is_wsl() -> bool:
         return False
 
 
+def _safe_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 def _candidate_android_sdk_dirs() -> list[Path]:
     dirs: list[Path] = []
     for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
         val = os.environ.get(env_key, "").strip()
         if val:
             p = Path(val)
-            if p.exists():
+            if _safe_exists(p):
                 dirs.append(p)
 
     sys_name = platform.system()
@@ -69,27 +76,31 @@ def _candidate_android_sdk_dirs() -> list[Path]:
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
             p = Path(local_app) / "Android" / "Sdk"
-            if p.exists() and p not in dirs:
+            if _safe_exists(p) and p not in dirs:
                 dirs.append(p)
         p2 = Path.home() / "AppData" / "Local" / "Android" / "Sdk"
-        if p2.exists() and p2 not in dirs:
+        if _safe_exists(p2) and p2 not in dirs:
             dirs.append(p2)
     elif sys_name == "Darwin":
         p = Path.home() / "Library" / "Android" / "sdk"
-        if p.exists() and p not in dirs:
+        if _safe_exists(p) and p not in dirs:
             dirs.append(p)
     else:
         for cand in (Path.home() / "Android" / "Sdk", Path("/opt/android-sdk")):
-            if cand.exists() and cand not in dirs:
+            if _safe_exists(cand) and cand not in dirs:
                 dirs.append(cand)
         if _is_wsl():
             users_root = Path("/mnt/c/Users")
-            if users_root.exists():
-                for child in users_root.iterdir():
+            if _safe_exists(users_root):
+                try:
+                    children = list(users_root.iterdir())
+                except OSError:
+                    children = []
+                for child in children:
                     if child.name.lower() in ("public", "default", "default user", "all users"):
                         continue
                     win_sdk = child / "AppData" / "Local" / "Android" / "Sdk"
-                    if win_sdk.exists() and win_sdk not in dirs:
+                    if _safe_exists(win_sdk) and win_sdk not in dirs:
                         dirs.append(win_sdk)
     return dirs
 
@@ -98,7 +109,7 @@ def _find_tool(sdk_root: Path | None, rel_candidates: list[str], path_names: lis
     if sdk_root:
         for rel in rel_candidates:
             p = sdk_root / rel
-            if p.exists():
+            if _safe_exists(p):
                 return str(p)
     for name in path_names:
         found = shutil.which(name)
@@ -642,10 +653,16 @@ def _find_pymobiledevice3() -> list[str] | None:
         if cand.exists():
             return [str(cand)]
     if _is_wsl():
-        for child in Path("/mnt/c/Users").iterdir() if Path("/mnt/c/Users").exists() else []:
-            cand = child / ".agent-gui-terminal" / "win-venv" / "Scripts" / "pymobiledevice3.exe"
-            if cand.exists():
-                return [str(cand)]
+        users_root = Path("/mnt/c/Users")
+        if _safe_exists(users_root):
+            try:
+                children = list(users_root.iterdir())
+            except OSError:
+                children = []
+            for child in children:
+                cand = child / ".agent-gui-terminal" / "win-venv" / "Scripts" / "pymobiledevice3.exe"
+                if _safe_exists(cand):
+                    return [str(cand)]
     return None
 
 
