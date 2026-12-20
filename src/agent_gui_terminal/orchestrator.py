@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from . import cua_bridge, display as display_mgr, resources as res_mgr, window_mgr
+from . import cua_bridge, display as display_mgr, macos_bridge, resources as res_mgr, window_mgr
 from .config import (
     DEFAULT_LEASE_TTL_SECONDS,
     display_to_cdp_port,
@@ -17,7 +17,7 @@ from .config import (
     get_master_profile_dir,
     get_profiles_dir,
 )
-from .models import GuiSession, LeaseInfo
+from .models import GuiSession, LeaseInfo, OsPlatform
 from .session_sync import clone_master_profile, sync_profile_to_master
 from .store import GuiNotFoundError, StateStore
 
@@ -88,6 +88,13 @@ class GuiOrchestrator:
         self._resource_provider = resource_provider
         self._last_spawn_warning: str | None = None
 
+    @staticmethod
+    def _is_macos(session: GuiSession) -> bool:
+        return session.os_platform in ("macos-native", "macos-wsm")
+
+    def list_platforms(self) -> list[dict[str, Any]]:
+        return macos_bridge.detect_available_platforms()
+
     def get_resources(self, sessions: list[GuiSession] | None = None) -> dict[str, Any]:
         sess_list = sessions if sessions is not None else self.store.list_sessions()
         if self._resource_provider is not None:
@@ -95,11 +102,19 @@ class GuiOrchestrator:
         return res_mgr.get_host_resources(sessions=None if self.dry_run else sess_list)
 
     def reconcile_sessions(self) -> list[str]:
-        """Prune zombie sessions whose Xvfb died (e.g. after WSL2 restart) and self-heal VNC bridges."""
+        """Prune zombie sessions whose display/VM exited and self-heal VNC bridges."""
         if self.dry_run:
             return []
         pruned: list[str] = []
         for session in self.store.list_sessions():
+            if self._is_macos(session):
+                if not macos_bridge.macos_is_alive(session):
+                    self.store.delete(session.name)
+                    pruned.append(session.name)
+                    self.events.publish("session_stopped", {"name": session.name})
+                continue
+            if session.os_platform == "windows-wacos":
+                continue
             if not display_mgr.is_display_alive(session.pids, session.display_num):
                 self.store.delete(session.name)
                 pruned.append(session.name)
@@ -132,18 +147,28 @@ class GuiOrchestrator:
         )
         if not self.dry_run:
             for s in sessions:
-                s.rss_mb = res_mgr.measure_pids_rss_mb(s.pids)
+                s.rss_mb = res_mgr.measure_pids_rss_mb(s.pids) if s.os_platform == "linux" else None
         return sessions
 
     def get(self, name: str) -> GuiSession:
         session = self.store.get(name)
-        if not self.dry_run and not display_mgr.is_display_alive(session.pids, session.display_num):
-            self.store.delete(name)
-            self.events.publish("session_stopped", {"name": name})
-            raise GuiNotFoundError(
-                f"GUI '{name}' is no longer running (its X11 display exited). Spawn a new one with 'agui spawn'."
-            )
         if not self.dry_run:
+            if self._is_macos(session):
+                if not macos_bridge.macos_is_alive(session):
+                    self.store.delete(name)
+                    self.events.publish("session_stopped", {"name": name})
+                    raise GuiNotFoundError(
+                        f"macOS session '{name}' ({session.os_platform}) is no longer reachable."
+                    )
+                return session
+            if session.os_platform == "windows-wacos":
+                return session
+            if not display_mgr.is_display_alive(session.pids, session.display_num):
+                self.store.delete(name)
+                self.events.publish("session_stopped", {"name": name})
+                raise GuiNotFoundError(
+                    f"GUI '{name}' is no longer running (its X11 display exited). Spawn a new one with 'agui spawn'."
+                )
             session.rss_mb = res_mgr.measure_pids_rss_mb(session.pids)
         return session
 
@@ -152,6 +177,11 @@ class GuiOrchestrator:
         *,
         name: str | None = None,
         agent_id: str | None = None,
+        os_platform: OsPlatform = "linux",
+        ssh_host: str | None = None,
+        ssh_port: int | None = None,
+        ssh_user: str | None = None,
+        ssh_key: str | None = None,
         width: int = 1280,
         height: int = 800,
         from_master: bool = True,
@@ -175,6 +205,69 @@ class GuiOrchestrator:
                 raise ValueError(
                     f"GUI '{session_name}' already exists. Choose a different name or run 'agui ls'."
                 )
+
+        if os_platform in ("macos-native", "macos-wsm", "windows-wacos"):
+            display_num = self.store.allocate_display_num(is_master=False)
+            now = time.time()
+            lease = (
+                LeaseInfo(
+                    agent_id=agent_id.strip(),
+                    lease_id=uuid.uuid4().hex[:12],
+                    claimed_at=now,
+                    expires_at=now + ttl_seconds,
+                    last_action="spawn",
+                    last_activity_at=now,
+                )
+                if agent_id and agent_id.strip()
+                else None
+            )
+            profile_dir = get_profiles_dir() / session_name
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            caps = (
+                ["macos-apps", "xcode", "ios-simulator", "chrome-openbua", "cua-driver"]
+                if os_platform in ("macos-native", "macos-wsm")
+                else ["windows-apps", "chrome-openbua", "wacos-shell"]
+            )
+            session = GuiSession(
+                name=session_name,
+                display=f"{os_platform}:{display_num}",
+                display_num=display_num,
+                width=width,
+                height=height,
+                vnc_port=0,
+                novnc_port=0,
+                cdp_port=0,
+                os_platform=os_platform,
+                ssh_host=ssh_host,
+                ssh_port=ssh_port,
+                ssh_user=ssh_user,
+                ssh_key=ssh_key,
+                capabilities=caps,
+                is_master=False,
+                profile_dir=str(profile_dir),
+                status="busy" if lease else "free",
+                lease=lease,
+                active_app=url or app or os_platform,
+                lite=bool(lite),
+                browser_engine="chrome" if launch_browser else "none",
+            )
+            if not self.dry_run and os_platform in ("macos-native", "macos-wsm"):
+                if not macos_bridge.macos_is_alive(session):
+                    if os_platform == "macos-wsm":
+                        raise RuntimeError(
+                            "WSM macOS runtime is not reachable on SSH (127.0.0.1:2222). "
+                            "Install WSM from https://github.com/mxhm11cr/WSM/releases, finish macOS setup, "
+                            "and start WSM before booting a macOS (WSM) bot."
+                        )
+                    raise RuntimeError(
+                        "Native macOS host is not reachable. Run on macOS directly or configure SSH host/user "
+                        "(e.g. your Mac's LAN/Tailscale IP) in the bot's desktop settings."
+                    )
+                if url or app:
+                    macos_bridge.macos_open(session, url=url, app=app)
+            self.store.save(session)
+            self.events.publish("session_spawned", {"session": session.to_public_dict()})
+            return session
 
         existing = self.store.list_sessions()
         snapshot = self.get_resources(existing)
@@ -307,7 +400,7 @@ class GuiOrchestrator:
             from .store import LeaseConflictError
 
             raise LeaseConflictError(name, session.lease.agent_id, agent_id)
-        if not self.dry_run:
+        if not self.dry_run and session.os_platform == "linux":
             cua_bridge.close_cua_session(session.display)
             display_mgr.stop_virtual_desktop(session.pids, session.display_num)
         self.store.delete(name)
@@ -511,6 +604,11 @@ class GuiOrchestrator:
             raise ValueError("Provide either (x, y) coordinates or an element_token.")
 
         if not self.dry_run:
+            if self._is_macos(session):
+                self._emit_cursor(name, x, y, ev_name, label=f"Click ({x}, {y})")
+                res = macos_bridge.macos_click(session, x, y, button=button, clicks=clicks)
+                active = macos_bridge.macos_get_active_window(session)
+                return {"ok": bool(res.get("ok")), "name": name, **res, **({"active_window": active} if active else {})}
             res = cua_bridge.click(
                 session.display,
                 x,
@@ -828,6 +926,18 @@ class GuiOrchestrator:
         session = self.store.assert_and_touch_lease(name, agent_id, f"scroll({delta_y})")
         direction = "up" if delta_y > 0 else "down"
         if not self.dry_run:
+            if self._is_macos(session):
+                self._emit_cursor(
+                    name,
+                    x or session.width // 2,
+                    y or session.height // 2,
+                    f"scroll_{direction}",
+                    direction=direction,
+                    label=f"Scroll {direction}",
+                )
+                res = macos_bridge.macos_scroll(session, delta_y, x=x, y=y)
+                active = macos_bridge.macos_get_active_window(session)
+                return {"ok": bool(res.get("ok")), "name": name, **res, **({"active_window": active} if active else {})}
             res = cua_bridge.scroll(
                 session.display,
                 delta_y,
@@ -867,6 +977,13 @@ class GuiOrchestrator:
         session = self.store.assert_and_touch_lease(name, agent_id, f"type({len(text)} chars)")
         preview = text.strip().replace("\n", " ")[:24]
         if not self.dry_run:
+            if self._is_macos(session):
+                self._emit_cursor(name, session.width // 2, session.height // 2, "type", label=f'Type "{preview}"')
+                res = macos_bridge.macos_type(session, text, enter=enter)
+                if enter:
+                    self._emit_cursor(name, session.width // 2, session.height // 2, "key", key="Return", label="Return")
+                active = macos_bridge.macos_get_active_window(session)
+                return {"ok": bool(res.get("ok")), "name": name, **res, **({"active_window": active} if active else {})}
             active = cua_bridge.get_active_window(session.display)
             if active and active.get("window_id"):
                 cua_bridge.focus_window(session.display, str(active["window_id"]))
@@ -896,6 +1013,11 @@ class GuiOrchestrator:
     def press_key(self, name: str, keys: str, *, agent_id: str | None = None) -> dict[str, Any]:
         session = self.store.assert_and_touch_lease(name, agent_id, f"key({keys})")
         if not self.dry_run:
+            if self._is_macos(session):
+                self._emit_cursor(name, session.width // 2, session.height // 2, "key", key=keys, label=keys)
+                res = macos_bridge.macos_press_key(session, keys)
+                active = macos_bridge.macos_get_active_window(session)
+                return {"ok": bool(res.get("ok")), "name": name, **res, **({"active_window": active} if active else {})}
             active = cua_bridge.get_active_window(session.display)
             if active and active.get("window_id"):
                 cx = int(active.get("center_x") or session.width // 2)
@@ -926,6 +1048,14 @@ class GuiOrchestrator:
         if self.dry_run:
             self.store.update_active_app(name, label)
             return {"ok": True, "name": name, "opened": label}
+
+        if self._is_macos(session):
+            self._emit_cursor(name, session.width // 2, 36 if url else session.height // 2, "navigate" if url else "inspect", label=f"Open {label[:28]}")
+            res = macos_bridge.macos_open(session, url=url, app=app, command=command)
+            self.store.update_active_app(name, label)
+            self.events.publish("session_updated", {"session": self.store.get(name).to_public_dict()})
+            active = macos_bridge.macos_get_active_window(session)
+            return {"ok": bool(res.get("ok")), "name": name, **res, **({"active_window": active} if active else {})}
 
         before_ids = {w["window_id"] for w in cua_bridge.list_windows(session.display)}
 
@@ -1074,6 +1204,10 @@ class GuiOrchestrator:
                 "dry_run": True,
             }
 
+        if self._is_macos(session):
+            res = macos_bridge.macos_exec(session, command, timeout=timeout)
+            return {"name": name, "background": False, "display": session.display, **res}
+
         res = display_mgr.exec_in_display(
             session_name=session.name,
             display=session.display,
@@ -1107,6 +1241,13 @@ class GuiOrchestrator:
     ) -> bytes:
         session = self.store.get(name)
         self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label="Screenshot")
+        if self._is_macos(session):
+            return macos_bridge.macos_screenshot_bytes(
+                session,
+                fmt=fmt,
+                max_width=max_width,
+                quality=quality,
+            )
         return cua_bridge.screenshot_bytes(
             session.display,
             fmt=fmt,
@@ -1117,8 +1258,33 @@ class GuiOrchestrator:
     def inspect_state(self, name: str) -> dict[str, Any]:
         session = self.store.get(name)
         self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label="Inspecting UI")
+        if self._is_macos(session):
+            active = macos_bridge.macos_get_active_window(session)
+            return {"session": session.to_public_dict(), "active_window": active, "os_platform": session.os_platform}
         state = cua_bridge.cua_driver_state(session.display, session.dbus_address)
         return {"session": session.to_public_dict(), **state}
+
+    def list_simulators(self, name: str) -> dict[str, Any]:
+        session = self.store.get(name)
+        if self.dry_run:
+            return {"ok": True, "name": name, "devices": [], "count": 0, "dry_run": True}
+        if not self._is_macos(session):
+            return {
+                "ok": False,
+                "name": name,
+                "devices": [],
+                "error": f"iOS Simulator requires a macOS session (current OS: {session.os_platform}).",
+            }
+        return {"name": name, **macos_bridge.macos_list_simulators(session)}
+
+    def boot_simulator(self, name: str, device: str, *, open_app: bool = True) -> dict[str, Any]:
+        session = self.store.get(name)
+        if self.dry_run:
+            return {"ok": True, "name": name, "device": device, "udid": device, "dry_run": True}
+        if not self._is_macos(session):
+            raise RuntimeError(f"iOS Simulator requires a macOS session (current OS: {session.os_platform}).")
+        self._emit_cursor(name, session.width // 2, session.height // 2, "inspect", label=f"Boot iOS {device[:20]}")
+        return {"name": name, **macos_bridge.macos_boot_simulator(session, device, open_app=open_app)}
 
     def cua_doctor(self, name: str) -> dict[str, Any]:
         session = self.store.get(name)
