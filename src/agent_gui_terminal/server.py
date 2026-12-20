@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, cua_bridge
+from . import __version__, cua_bridge, mobile_bridge
 from .config import DAEMON_HOST, DAEMON_PORT
 from .models import (
     BrowserClickRequest,
@@ -149,6 +149,190 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     @app.get("/api/platforms")
     def api_platforms() -> dict[str, Any]:
         return {"platforms": orch.list_platforms()}
+
+    @app.get("/api/devices")
+    def api_list_devices(session: str | None = Query(default=None)) -> dict[str, Any]:
+        android = mobile_bridge.list_android_devices()
+        harnesses = mobile_bridge.detect_mobile_harnesses()
+        ios_devices: list[dict[str, Any]] = []
+        ios_error: str | None = None
+        if session:
+            try:
+                sim = orch.list_simulators(session)
+                ios_devices = [
+                    {
+                        "id": f"ios:{d.get('udid')}",
+                        "udid": d.get("udid"),
+                        "platform": "ios",
+                        "kind": "simulator",
+                        "name": d.get("name"),
+                        "runtime": d.get("runtime"),
+                        "state": d.get("state"),
+                        "online": d.get("state") == "Booted",
+                        "session": session,
+                        "harness": harnesses["recommended_ios"],
+                    }
+                    for d in sim.get("devices", [])
+                ]
+                ios_error = sim.get("error")
+            except Exception as exc:
+                ios_error = str(exc)
+        return {
+            "ok": True,
+            "devices": [*android["devices"], *ios_devices],
+            "android": android,
+            "ios": {"devices": ios_devices, "error": ios_error},
+            "harnesses": harnesses,
+        }
+
+    @app.post("/api/devices/android/create-lightweight")
+    def api_create_lightweight_android(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body or {}
+        try:
+            return mobile_bridge.create_lightweight_android_avd(
+                name=str(payload.get("name") or mobile_bridge.DEFAULT_LIGHTWEIGHT_AVD),
+                system_image=str(payload.get("system_image") or mobile_bridge.DEFAULT_LIGHTWEIGHT_IMAGE),
+                ram_mb=int(payload.get("ram_mb") or 1536),
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/devices/android/boot")
+    def api_boot_android(body: dict[str, Any]) -> dict[str, Any]:
+        avd_name = str(body.get("avd_name") or body.get("name") or "").strip()
+        if not avd_name:
+            raise HTTPException(status_code=400, detail="Provide avd_name.")
+        try:
+            return mobile_bridge.start_android_avd(
+                avd_name,
+                lightweight=bool(body.get("lightweight", True)),
+                ram_mb=int(body.get("ram_mb") or 1536),
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/devices/android/{serial}/stop")
+    def api_stop_android(serial: str) -> dict[str, Any]:
+        try:
+            return mobile_bridge.stop_android_device(serial)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/devices/android/{serial}/state")
+    def api_android_state(
+        serial: str,
+        query: str | None = Query(default=None),
+        limit: int = Query(default=50),
+    ) -> dict[str, Any]:
+        try:
+            return mobile_bridge.android_inspect_ui(serial, query=query, limit=limit)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/devices/android/{serial}/tap")
+    def api_android_tap(serial: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return mobile_bridge.android_tap(
+                serial,
+                x=int(body["x"]) if body.get("x") is not None else None,
+                y=int(body["y"]) if body.get("y") is not None else None,
+                ref=str(body["ref"]) if body.get("ref") else None,
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/devices/android/{serial}/type")
+    def api_android_type(serial: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return mobile_bridge.android_type(
+                serial,
+                str(body.get("text") or ""),
+                enter=bool(body.get("enter", False)),
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/devices/android/{serial}/swipe")
+    def api_android_swipe(serial: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return mobile_bridge.android_swipe(
+                serial,
+                int(body["x1"]),
+                int(body["y1"]),
+                int(body["x2"]),
+                int(body["y2"]),
+                duration_ms=int(body.get("duration_ms") or 220),
+            )
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/devices/android/{serial}/key")
+    def api_android_key(serial: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return mobile_bridge.android_key(serial, str(body.get("key") or "HOME"))
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/devices/android/{serial}/open")
+    def api_android_open(serial: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return mobile_bridge.android_open_app(serial, str(body.get("target") or body.get("app") or body.get("url") or ""))
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/devices/android/{serial}/screenshot")
+    def api_android_screenshot(
+        serial: str,
+        fmt: str = Query(default="jpeg"),
+        max_width: int = Query(default=480),
+        quality: int = Query(default=72),
+    ) -> Response:
+        try:
+            raw = mobile_bridge.android_screenshot_bytes(serial, fmt=fmt, max_width=max_width, quality=quality)
+            media = "image/png" if fmt.lower() == "png" else "image/jpeg"
+            return Response(content=raw, media_type=media, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}/simulators/{udid}/screenshot")
+    def api_ios_screenshot(
+        name: str,
+        udid: str,
+        fmt: str = Query(default="jpeg"),
+        max_width: int = Query(default=480),
+        quality: int = Query(default=72),
+    ) -> Response:
+        try:
+            session = orch.get(name)
+            raw = mobile_bridge.ios_screenshot_bytes(session, udid, fmt=fmt, max_width=max_width, quality=quality)
+            media = "image/png" if fmt.lower() == "png" else "image/jpeg"
+            return Response(content=raw, media_type=media, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/simulators/{udid}/open")
+    def api_ios_open(name: str, udid: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            session = orch.get(name)
+            return mobile_bridge.ios_open_app(session, udid, str(body.get("target") or body.get("app") or body.get("url") or ""))
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/simulators/{udid}/tap")
+    def api_ios_tap(name: str, udid: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            session = orch.get(name)
+            return mobile_bridge.ios_tap(session, udid, int(body["x"]), int(body["y"]))
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/simulators/{udid}/type")
+    def api_ios_type(name: str, udid: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            session = orch.get(name)
+            return mobile_bridge.ios_type(session, udid, str(body.get("text") or ""))
+        except Exception as exc:
+            raise _map_error(exc)
 
     @app.get("/api/guis")
     def list_guis(
