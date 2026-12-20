@@ -127,3 +127,22 @@ def test_cli_spawn_os_and_devices(monkeypatch) -> None:
     r2 = runner.invoke(cli.app, ["devices", "--json"])
     assert r2.exit_code == 0, r2.output
     assert "buabot_lite_android" in r2.output
+
+
+def test_wsl2_nat_uses_windows_ssh_exe(monkeypatch) -> None:
+    monkeypatch.setattr(macos_bridge, "_is_wsl", lambda: True)
+    monkeypatch.setattr(macos_bridge, "_port_open", lambda *_a, **_k: False)
+    monkeypatch.setattr(macos_bridge, "_wsl_windows_port_open", lambda port: port == 2222)
+    monkeypatch.setattr(macos_bridge, "_wsl_windows_ssh_exe", lambda: "/mnt/c/Windows/System32/OpenSSH/ssh.exe")
+
+    cmd = macos_bridge.build_ssh_command(
+        host="127.0.0.1",
+        port=2222,
+        user="wsm",
+        key_path="/mnt/c/Users/test/AppData/Local/WSM/wsm_ed25519",
+        remote_cmd="uname -a",
+    )
+    assert cmd[0] == "/mnt/c/Windows/System32/OpenSSH/ssh.exe"
+    assert "C:\\Users\\test\\AppData\\Local\\WSM\\wsm_ed25519" in cmd
+    assert "wsm@127.0.0.1" in cmd
+    assert "ControlMaster=auto" not in cmd
