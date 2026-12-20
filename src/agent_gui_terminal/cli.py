@@ -586,6 +586,114 @@ def cmd_master(
         )
 
 
+@app.command("devices")
+def cmd_devices(
+    session: Optional[str] = typer.Option(None, "--session", "-s", help="Optional macOS session name to include Xcode iOS Simulators."),
+    create_lightweight_android: bool = typer.Option(
+        False,
+        "--create-lightweight-android",
+        help="Download lightweight Android x86_64 image and create buabot_lite_android AVD (1536 MiB RAM, 720x1280).",
+    ),
+    boot_android: Optional[str] = typer.Option(None, "--boot-android", help="Boot an Android AVD by name (minimal-RAM lightweight flags)."),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Scan Android emulators/USB phones, USB iPhones, and iOS Simulators (or create/boot a lightweight Android emulator)."""
+    if create_lightweight_android:
+        data = _api("POST", "/api/devices/android/create-lightweight", json_body={}, timeout=600.0)
+        if json_out:
+            _print_json(data)
+            return
+        console.print(f"[green]created[/green] lightweight Android AVD [bold]{data['avd_name']}[/bold] ({data['resolution']}, {data['ram_mb']} MiB RAM)")
+        return
+
+    if boot_android:
+        data = _api("POST", "/api/devices/android/boot", json_body={"avd_name": boot_android, "lightweight": True})
+        if json_out:
+            _print_json(data)
+            return
+        console.print(f"[green]booting[/green] Android AVD [bold]{boot_android}[/bold] (pid={data.get('pid')})")
+        return
+
+    data = _api("GET", "/api/devices", params={"session": session} if session else None)
+    if json_out:
+        _print_json(data)
+        return
+    devices = data.get("devices", [])
+    if not devices:
+        console.print("[dim]No Android/iOS devices detected. Run `agui devices --create-lightweight-android` or plug in a USB device.[/dim]")
+        return
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("ID")
+    table.add_column("PLATFORM")
+    table.add_column("NAME")
+    table.add_column("STATE")
+    table.add_column("HARNESS", style="dim")
+    for d in devices:
+        st = f"[green]{d.get('state')}[/green]" if d.get("online") else f"[dim]{d.get('state')}[/dim]"
+        table.add_row(str(d.get("id")), str(d.get("platform")), str(d.get("name")), st, str(d.get("harness") or "-"))
+    console.print(table)
+
+
+@app.command("device-state")
+def cmd_device_state(
+    serial: str = typer.Argument(..., help="Android serial (e.g. emulator-5554)."),
+    query: Optional[str] = typer.Option(None, "--query", "-q"),
+    limit: int = typer.Option(50, "--limit"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Inspect grounded Android accessibility controls ([a1], [a2], ...)."""
+    data = _api("GET", f"/api/devices/android/{serial}/state", params={"query": query, "limit": limit})
+    if json_out:
+        _print_json(data)
+    else:
+        typer.echo(data.get("summary") or "")
+
+
+@app.command("device-tap")
+def cmd_device_tap(
+    serial: str = typer.Argument(..., help="Android serial (e.g. emulator-5554)."),
+    ref: Optional[str] = typer.Option(None, "--ref", help="Accessibility ref from device-state (e.g. a3)."),
+    x: Optional[int] = typer.Option(None, "--x"),
+    y: Optional[int] = typer.Option(None, "--y"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Tap a grounded Android ref or (x, y) coordinate."""
+    data = _api("POST", f"/api/devices/android/{serial}/tap", json_body={"ref": ref, "x": x, "y": y})
+    if json_out:
+        _print_json(data)
+    else:
+        console.print(f"tapped {serial} -> {ref or f'({x},{y})'}")
+
+
+@app.command("device-type")
+def cmd_device_type(
+    serial: str = typer.Argument(..., help="Android serial (e.g. emulator-5554)."),
+    text: str = typer.Argument(...),
+    enter: bool = typer.Option(False, "--enter"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Type text into the focused Android input field."""
+    data = _api("POST", f"/api/devices/android/{serial}/type", json_body={"text": text, "enter": enter})
+    if json_out:
+        _print_json(data)
+    else:
+        console.print(f"typed {len(text)} chars into {serial}")
+
+
+@app.command("device-key")
+def cmd_device_key(
+    serial: str = typer.Argument(..., help="Android serial (e.g. emulator-5554)."),
+    key: str = typer.Argument(..., help="Key name: home, back, enter, recents, delete, etc."),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Press a hardware/navigation key on Android."""
+    data = _api("POST", f"/api/devices/android/{serial}/key", json_body={"key": key})
+    if json_out:
+        _print_json(data)
+    else:
+        console.print(f"pressed {data.get('key', key)} on {serial}")
+
+
 @app.command("platforms")
 def cmd_platforms(json_out: bool = typer.Option(False, "--json")) -> None:
     """List available OS desktop backends (Linux, macOS via WSM, Native macOS, Windows + WacOS)."""
