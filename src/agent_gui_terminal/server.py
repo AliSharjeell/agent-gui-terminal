@@ -34,6 +34,7 @@ from .models import (
     RunStepsRequest,
     ScrollRequest,
     SetValueRequest,
+    SimulatorBootRequest,
     SpawnRequest,
     TypeRequest,
     VerifyStateRequest,
@@ -145,6 +146,10 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
         sessions = orch.list_sessions()
         return {"resources": orch.get_resources(sessions)}
 
+    @app.get("/api/platforms")
+    def api_platforms() -> dict[str, Any]:
+        return {"platforms": orch.list_platforms()}
+
     @app.get("/api/guis")
     def list_guis(
         active_only: bool = Query(default=False),
@@ -162,6 +167,11 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
             session = orch.spawn(
                 name=req.name,
                 agent_id=req.agent_id,
+                os_platform=req.os_platform,
+                ssh_host=req.ssh_host,
+                ssh_port=req.ssh_port,
+                ssh_user=req.ssh_user,
+                ssh_key=req.ssh_key,
                 width=req.width,
                 height=req.height,
                 from_master=req.from_master,
@@ -239,6 +249,20 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     def sync_back(name: str) -> dict[str, Any]:
         try:
             return orch.sync_to_master(name)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.get("/api/guis/{name}/simulators")
+    def api_list_simulators(name: str) -> dict[str, Any]:
+        try:
+            return orch.list_simulators(name)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/simulators/boot")
+    def api_boot_simulator(name: str, req: SimulatorBootRequest) -> dict[str, Any]:
+        try:
+            return orch.boot_simulator(name, req.device, open_app=req.open_app)
         except Exception as exc:
             raise _map_error(exc)
 
