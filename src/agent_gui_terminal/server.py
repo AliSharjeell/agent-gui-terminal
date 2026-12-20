@@ -150,6 +150,13 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     def api_platforms() -> dict[str, Any]:
         return {"platforms": orch.list_platforms()}
 
+    @app.post("/api/platforms/wsm/launch-manager")
+    def api_launch_wsm_manager() -> dict[str, Any]:
+        try:
+            return macos_bridge.launch_wsm_manager()
+        except Exception as exc:
+            raise _map_error(exc)
+
     @app.get("/api/devices")
     def api_list_devices(session: str | None = Query(default=None)) -> dict[str, Any]:
         android = mobile_bridge.list_android_devices()

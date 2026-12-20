@@ -254,10 +254,10 @@ class GuiOrchestrator:
             if not self.dry_run and os_platform in ("macos-native", "macos-wsm"):
                 if not macos_bridge.macos_is_alive(session):
                     if os_platform == "macos-wsm":
+                        wsm_info = macos_bridge.detect_wsm()
                         raise RuntimeError(
-                            "WSM macOS runtime is not reachable on SSH (127.0.0.1:2222). "
-                            "Install WSM from https://github.com/mxhm11cr/WSM/releases, finish macOS setup, "
-                            "and start WSM before booting a macOS (WSM) bot."
+                            f"WSM macOS runtime is not reachable on SSH ({wsm_info.get('ssh_host') or '127.0.0.1'}:{wsm_info.get('ssh_port') or 2222}). "
+                            f"{wsm_info.get('setup_hint') or 'Start WSM before booting a macOS (WSM) bot.'}"
                         )
                     raise RuntimeError(
                         "Native macOS host is not reachable. Run on macOS directly or configure SSH host/user "
