@@ -195,11 +195,9 @@ def _build_x11vnc_cmd(display: str, vnc_port: int, *, lite: bool = False) -> lis
         "arrow",
         "-quiet",
     ]
-    if lite:
-        cmd.extend(["-noxdamage", "-wait", "60", "-defer", "60"])
-    else:
-        # Use X DAMAGE dirty-rect hints + 5ms pacing for smooth high-FPS local streaming.
-        cmd.extend(["-wait", "5", "-defer", "5"])
+    # Keep X DAMAGE enabled. Back off while idle and shorten the wait on input.
+    cmd.extend(["-nap", "-wait_ui", "2", "-wait", "30" if lite else "16",
+                "-defer", "10" if lite else "5"])
     return cmd
 
 
@@ -409,7 +407,7 @@ def start_virtual_desktop(
             pids["dock"] = _spawn_bg(["tint2", "-c", str(dock_rc)], base_env, session_name, "dock")
         time.sleep(0.2)
 
-    # 5. Start x11vnc (X DAMAGE + 5ms pacing on desktop hosts; throttled in lite mode)
+    # 5. Start x11vnc (adaptive X DAMAGE pacing on desktop hosts; throttled in lite mode)
     if shutil.which("x11vnc"):
         vnc_cmd = _build_x11vnc_cmd(display, vnc_port, lite=lite)
         pids["x11vnc"] = _spawn_bg(vnc_cmd, base_env, session_name, "x11vnc", low_priority=lite)
@@ -526,9 +524,6 @@ def _build_chrome_cmd(
         "--disable-notifications",
         "--disable-infobars",
         "--disable-popup-blocking",
-        "--disable-background-timer-throttling",
-        "--disable-renderer-backgrounding",
-        "--disable-backgrounding-occluded-windows",
         f"--remote-debugging-port={cdp_port}",
         "--remote-debugging-address=127.0.0.1",
         f"--window-size={width},{height}",
@@ -536,7 +531,7 @@ def _build_chrome_cmd(
         "--start-maximized",
     ]
     shm_ok = _has_sufficient_shm() if has_sufficient_shm is None else has_sufficient_shm
-    if use_chrome_lite or not shm_ok:
+    if not shm_ok:
         cmd.append("--disable-dev-shm-usage")
 
     if use_chrome_lite:

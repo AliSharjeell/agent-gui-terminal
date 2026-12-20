@@ -11,16 +11,17 @@ from agent_gui_terminal.orchestrator import GuiOrchestrator
 from agent_gui_terminal.store import StateStore
 
 
-def test_x11vnc_cmd_enables_xdamage_and_5ms_pacing_on_desktop() -> None:
+def test_x11vnc_uses_damage_tracking_and_adaptive_idle_wait() -> None:
     cmd = display._build_x11vnc_cmd(":101", 6001, lite=False)
     assert "-noxdamage" not in cmd
-    assert "-wait" in cmd and cmd[cmd.index("-wait") + 1] == "5"
+    assert "-wait" in cmd and cmd[cmd.index("-wait") + 1] == "16"
     assert "-defer" in cmd and cmd[cmd.index("-defer") + 1] == "5"
 
     lite_cmd = display._build_x11vnc_cmd(":101", 6001, lite=True)
-    assert "-noxdamage" in lite_cmd
-    assert "-wait" in lite_cmd and lite_cmd[lite_cmd.index("-wait") + 1] == "60"
-    assert "-defer" in lite_cmd and lite_cmd[lite_cmd.index("-defer") + 1] == "60"
+    assert "-noxdamage" not in lite_cmd
+    assert "-nap" in lite_cmd and "-wait_ui" in cmd
+    assert "-wait" in lite_cmd and lite_cmd[lite_cmd.index("-wait") + 1] == "30"
+    assert "-defer" in lite_cmd and lite_cmd[lite_cmd.index("-defer") + 1] == "10"
 
 
 def test_chrome_cmd_uses_gpu_compositing_and_shm_on_desktop() -> None:
@@ -38,7 +39,7 @@ def test_chrome_cmd_uses_gpu_compositing_and_shm_on_desktop() -> None:
     assert "--disable-software-rasterizer" not in desktop_cmd
     assert "--disable-dev-shm-usage" not in desktop_cmd
     assert "--force-renderer-accessibility" not in desktop_cmd
-    assert "--disable-background-timer-throttling" in desktop_cmd
+    assert "--disable-background-timer-throttling" not in desktop_cmd
     assert "--remote-debugging-port=9221" in desktop_cmd
 
     small_shm_cmd = display._build_chrome_cmd(
@@ -65,7 +66,7 @@ def test_chrome_cmd_uses_gpu_compositing_and_shm_on_desktop() -> None:
     )
     assert "--disable-gpu" in lite_cmd
     assert "--disable-software-rasterizer" in lite_cmd
-    assert "--disable-dev-shm-usage" in lite_cmd
+    assert "--disable-dev-shm-usage" not in lite_cmd
     assert "--renderer-process-limit=1" in lite_cmd
 
 
