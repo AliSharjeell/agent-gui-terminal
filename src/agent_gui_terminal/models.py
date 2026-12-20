@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 GuiStatus = Literal["free", "busy", "needs_human", "stopped"]
 BrowserEngine = Literal["auto", "chrome", "chrome-lite", "webkit", "netsurf", "none"]
+OsPlatform = Literal["linux", "macos-native", "macos-wsm", "windows-wacos"]
 
 
 class LeaseInfo(BaseModel):
@@ -48,6 +49,12 @@ class GuiSession(BaseModel):
     vnc_port: int
     novnc_port: int
     cdp_port: int
+    os_platform: OsPlatform = "linux"
+    ssh_host: str | None = None
+    ssh_port: int | None = None
+    ssh_user: str | None = None
+    ssh_key: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
     is_master: bool = False
     profile_dir: str
     dbus_address: str | None = None
@@ -64,6 +71,8 @@ class GuiSession(BaseModel):
 
     @property
     def novnc_url(self) -> str:
+        if self.novnc_port <= 0:
+            return ""
         return (
             f"http://127.0.0.1:{self.novnc_port}/vnc.html"
             f"?autoconnect=1&resize=scale&reconnect=1&show_dot=true"
@@ -71,6 +80,8 @@ class GuiSession(BaseModel):
 
     @property
     def cdp_url(self) -> str:
+        if self.cdp_port <= 0:
+            return ""
         return f"http://127.0.0.1:{self.cdp_port}"
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -86,6 +97,11 @@ class GuiSession(BaseModel):
 class SpawnRequest(BaseModel):
     name: str | None = None
     agent_id: str | None = None
+    os_platform: OsPlatform = "linux"
+    ssh_host: str | None = None
+    ssh_port: int | None = None
+    ssh_user: str | None = None
+    ssh_key: str | None = None
     width: int = 1280
     height: int = 800
     from_master: bool = True
@@ -97,6 +113,11 @@ class SpawnRequest(BaseModel):
     app: str | None = None
     is_master: bool = False
     ttl_seconds: int = 1800
+
+
+class SimulatorBootRequest(BaseModel):
+    device: str = Field(..., description="iOS Simulator UDID or device name (e.g. 'iPhone 16 Pro').")
+    open_app: bool = True
 
 
 class ClaimRequest(BaseModel):
