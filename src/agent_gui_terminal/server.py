@@ -153,6 +153,7 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     @app.get("/api/devices")
     def api_list_devices(session: str | None = Query(default=None)) -> dict[str, Any]:
         android = mobile_bridge.list_android_devices()
+        ios_usb = mobile_bridge.list_physical_ios_devices()
         harnesses = mobile_bridge.detect_mobile_harnesses()
         ios_devices: list[dict[str, Any]] = []
         ios_error: str | None = None
@@ -179,11 +180,33 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
                 ios_error = str(exc)
         return {
             "ok": True,
-            "devices": [*android["devices"], *ios_devices],
+            "devices": [*android["devices"], *ios_usb["devices"], *ios_devices],
             "android": android,
+            "ios_usb": ios_usb,
             "ios": {"devices": ios_devices, "error": ios_error},
             "harnesses": harnesses,
         }
+
+    @app.get("/api/devices/ios-usb/{udid}/screenshot")
+    def api_ios_usb_screenshot(
+        udid: str,
+        fmt: str = Query(default="jpeg"),
+        max_width: int = Query(default=480),
+        quality: int = Query(default=72),
+    ) -> Response:
+        try:
+            raw = mobile_bridge.physical_ios_screenshot_bytes(udid, fmt=fmt, max_width=max_width, quality=quality)
+            media = "image/png" if fmt.lower() == "png" else "image/jpeg"
+            return Response(content=raw, media_type=media, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/devices/ios-usb/{udid}/open")
+    def api_ios_usb_open(udid: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return mobile_bridge.physical_ios_launch_app(udid, str(body.get("bundle_id") or body.get("app") or body.get("target") or ""))
+        except Exception as exc:
+            raise _map_error(exc)
 
     @app.post("/api/devices/android/create-lightweight")
     def api_create_lightweight_android(body: dict[str, Any] | None = None) -> dict[str, Any]:
