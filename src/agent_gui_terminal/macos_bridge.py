@@ -57,9 +57,69 @@ def _is_wsl() -> bool:
         return False
 
 
+_WSL_WIN_PORT_CACHE: dict[int, tuple[float, bool]] = {}
+
+
+def _wsl_windows_ssh_exe() -> str | None:
+    if not _is_wsl():
+        return None
+    for candidate in (
+        "/mnt/c/Windows/System32/OpenSSH/ssh.exe",
+        shutil.which("ssh.exe"),
+    ):
+        if candidate and _safe_exists(Path(candidate)):
+            return str(candidate)
+    return None
+
+
+def _wsl_to_windows_path(path_str: str) -> str:
+    if len(path_str) >= 7 and path_str.startswith("/mnt/") and path_str[6] == "/":
+        drive = path_str[5].upper()
+        rest = path_str[7:].replace("/", "\\")
+        return f"{drive}:\\{rest}"
+    return path_str
+
+
+def _wsl_windows_port_open(port: int) -> bool:
+    """Check if Windows loopback (127.0.0.1:<port>) is LISTENING from inside WSL2 NAT mode."""
+    if not _is_wsl():
+        return False
+    now = time.monotonic()
+    cached = _WSL_WIN_PORT_CACHE.get(port)
+    if cached is not None and (now - cached[0]) < 2.0:
+        return cached[1]
+    netstat = "/mnt/c/Windows/System32/NETSTAT.EXE"
+    if not _safe_exists(Path(netstat)):
+        netstat = shutil.which("netstat.exe") or ""
+    if not netstat:
+        _WSL_WIN_PORT_CACHE[port] = (now, False)
+        return False
+    try:
+        proc = subprocess.run(
+            [netstat, "-ano", "-p", "TCP"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=2.0,
+            check=False,
+        )
+        needle = f":{port} "
+        found = any(
+            needle in line and "LISTENING" in line and ("127.0.0.1" in line or "0.0.0.0" in line)
+            for line in proc.stdout.splitlines()
+        )
+    except Exception:
+        found = False
+    _WSL_WIN_PORT_CACHE[port] = (now, found)
+    return found
+
+
 def _wsl_windows_host_ip() -> str:
     """Resolve the Windows host loopback/gateway IP from inside WSL2."""
     if _port_open("127.0.0.1", WSM_DEFAULT_SSH_PORT, timeout=0.15):
+        return "127.0.0.1"
+    if _wsl_windows_port_open(WSM_DEFAULT_SSH_PORT):
         return "127.0.0.1"
     try:
         for line in Path("/etc/resolv.conf").read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -120,7 +180,9 @@ def detect_wsm() -> dict[str, Any]:
     """Detect mxhm11cr/WSM (Windows Subsystem for macOS) install, runtime, and SSH bridge."""
     wsm_root: Path | None = None
     wsm_exe: Path | None = None
+    wsm_manager: Path | None = None
     ssh_key: Path | None = None
+    vm_provisioned = False
 
     for local_app in _windows_local_appdata_dirs():
         cfg_dir = local_app / "WSM"
@@ -147,7 +209,22 @@ def detect_wsm() -> dict[str, Any]:
                     if _safe_exists(exe_path):
                         wsm_exe = exe_path
                         break
-                if wsm_exe:
+                for mgr_rel in ("bin/WsmManager.exe", "WsmManager.exe"):
+                    mgr_path = cand / mgr_rel
+                    if _safe_exists(mgr_path):
+                        wsm_manager = mgr_path
+                        break
+                vms_dir = cand / "runtime" / "reims-ctl" / "vms"
+                if _safe_exists(vms_dir):
+                    try:
+                        vm_provisioned = any(
+                            p.suffix.lower() in (".qcow2", ".img", ".vhdx", ".raw")
+                            for p in vms_dir.rglob("*")
+                            if p.is_file()
+                        )
+                    except OSError:
+                        pass
+                if wsm_exe or wsm_manager:
                     break
         for key_name in ("wsm_ed25519", "id_ed25519", "wsm_rsa", "id_rsa"):
             kp = cfg_dir / key_name
@@ -169,13 +246,34 @@ def detect_wsm() -> dict[str, Any]:
     ssh_host = os.environ.get("AGUI_WSM_SSH_HOST") or (_wsl_windows_host_ip() if _is_wsl() else "127.0.0.1")
     ssh_port = int(os.environ.get("AGUI_WSM_SSH_PORT", str(WSM_DEFAULT_SSH_PORT)))
     ssh_user = os.environ.get("AGUI_WSM_SSH_USER", WSM_DEFAULT_SSH_USER)
-    ssh_reachable = _port_open(ssh_host, ssh_port, timeout=0.2) or (
+    native_reachable = _port_open(ssh_host, ssh_port, timeout=0.2) or (
         ssh_host != "127.0.0.1" and _port_open("127.0.0.1", ssh_port, timeout=0.2)
     )
-    if ssh_host != "127.0.0.1" and _port_open("127.0.0.1", ssh_port, timeout=0.15):
+    windows_loopback_reachable = (not native_reachable) and _wsl_windows_port_open(ssh_port)
+    ssh_reachable = native_reachable or windows_loopback_reachable
+    if windows_loopback_reachable or (ssh_host != "127.0.0.1" and _port_open("127.0.0.1", ssh_port, timeout=0.15)):
         ssh_host = "127.0.0.1"
 
-    installed = bool(wsm_root or wsm_exe or ssh_reachable)
+    installed = bool(wsm_root or wsm_exe or wsm_manager or ssh_reachable)
+    if ssh_reachable:
+        setup_hint = "WSM macOS runtime is running and reachable on SSH."
+    elif installed and not vm_provisioned:
+        setup_hint = (
+            "WSM is installed, but macOS setup is not finished yet. Open WSM Manager "
+            "to download and set up macOS Tahoe (~40 GB free space needed during setup, ~20 GB after), "
+            "then start WSM before booting a macOS (WSM) bot."
+        )
+    elif installed:
+        setup_hint = (
+            "WSM macOS VM is installed but not running. Open WSM Manager (or run 'wsm launch') "
+            "so WSM starts macOS on SSH 127.0.0.1:2222."
+        )
+    else:
+        setup_hint = (
+            "Install WSM from https://github.com/mxhm11cr/WSM/releases, complete the macOS Tahoe setup wizard, "
+            "and start the WSM runtime so SSH on 127.0.0.1:2222 is reachable."
+        )
+
     return {
         "id": "macos-wsm",
         "label": "macOS (WSM)",
@@ -183,19 +281,36 @@ def detect_wsm() -> dict[str, Any]:
         "installed": installed,
         "available": installed,
         "running": ssh_reachable,
+        "vm_provisioned": vm_provisioned or ssh_reachable,
         "wsm_root": str(wsm_root) if wsm_root else None,
         "wsm_cli": str(wsm_exe) if wsm_exe else None,
+        "wsm_manager": str(wsm_manager) if wsm_manager else None,
         "ssh_host": ssh_host,
         "ssh_port": ssh_port,
         "ssh_user": ssh_user,
         "ssh_key": str(ssh_key) if ssh_key else None,
         "capabilities": ["macos-apps", "xcode", "ios-simulator", "chrome-openbua", "cua-driver"],
         "download_url": WSM_RELEASES_URL,
-        "setup_hint": (
-            "Install WSM from https://github.com/mxhm11cr/WSM/releases, complete the macOS Tahoe setup wizard, "
-            "and start the WSM runtime so SSH on 127.0.0.1:2222 is reachable."
-        ),
+        "setup_hint": setup_hint,
     }
+
+
+def launch_wsm_manager() -> dict[str, Any]:
+    """Launch WSM Manager GUI on Windows (from native Windows or WSL2 interop)."""
+    wsm = detect_wsm()
+    manager = wsm.get("wsm_manager")
+    if not manager:
+        raise RuntimeError(
+            "WSM Manager was not found. Download WSM from https://github.com/mxhm11cr/WSM/releases first."
+        )
+    subprocess.Popen(
+        [manager],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return {"ok": True, "manager": manager}
 
 
 def detect_wacos() -> dict[str, Any]:
@@ -302,9 +417,34 @@ def build_ssh_command(
     key_path: str | None = None,
     remote_cmd: str,
 ) -> list[str]:
-    """Build a low-latency ControlMaster multiplexed SSH command (~15-40ms warm latency)."""
-    control_path = str(_ssh_control_dir() / "cm-%r@%h-%p")
+    """Build a low-latency SSH command (ControlMaster on Unix; Windows ssh.exe for WSL2 NAT loopback)."""
     target = f"{user}@{host}" if user else host
+    # In WSL2 NAT mode, Windows QEMU hostfwd on 127.0.0.1:<port> is reachable via Windows ssh.exe.
+    if (
+        _is_wsl()
+        and host in ("127.0.0.1", "localhost")
+        and not _port_open("127.0.0.1", port, timeout=0.15)
+        and _wsl_windows_port_open(port)
+    ):
+        win_ssh = _wsl_windows_ssh_exe()
+        if win_ssh:
+            cmd = [
+                win_ssh,
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=4",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-p",
+                str(port),
+            ]
+            if key_path:
+                cmd.extend(["-i", _wsl_to_windows_path(key_path)])
+            cmd.extend([target, remote_cmd])
+            return cmd
+
+    control_path = str(_ssh_control_dir() / "cm-%r@%h-%p")
     cmd = [
         "ssh",
         "-o",
@@ -353,7 +493,11 @@ def macos_is_alive(session: GuiSession) -> bool:
     host, port, _user, _key = resolve_macos_ssh(session)
     if not host:
         return False
-    return _port_open(host, port, timeout=0.35)
+    if _port_open(host, port, timeout=0.35):
+        return True
+    if session.os_platform == "macos-wsm" and host in ("127.0.0.1", "localhost"):
+        return _wsl_windows_port_open(port)
+    return False
 
 
 def macos_exec(
