@@ -107,8 +107,15 @@ def _find_tool(sdk_root: Path | None, rel_candidates: list[str], path_names: lis
     return None
 
 
-def find_android_sdk() -> dict[str, Any]:
-    """Locate Android SDK and core CLI binaries (works on Windows, WSL2, macOS, and Linux)."""
+_ANDROID_SDK_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
+def find_android_sdk(*, force_refresh: bool = False) -> dict[str, Any]:
+    """Locate Android SDK and core CLI binaries (cached 30s to avoid WSL 9P stat stalls)."""
+    global _ANDROID_SDK_CACHE
+    now = time.monotonic()
+    if not force_refresh and _ANDROID_SDK_CACHE is not None and (now - _ANDROID_SDK_CACHE[0]) < 30.0:
+        return dict(_ANDROID_SDK_CACHE[1])
     candidates = _candidate_android_sdk_dirs()
     sdk_root = candidates[0] if candidates else None
     is_win_sdk = bool(
@@ -137,7 +144,7 @@ def find_android_sdk() -> dict[str, Any]:
         ],
         ["avdmanager", "avdmanager.bat"],
     )
-    return {
+    info = {
         "sdk_root": str(sdk_root) if sdk_root else None,
         "adb": adb,
         "emulator": emulator,
@@ -146,6 +153,8 @@ def find_android_sdk() -> dict[str, Any]:
         "ready": bool(adb),
         "can_create_avd": bool(sdkmanager and avdmanager),
     }
+    _ANDROID_SDK_CACHE = (now, info)
+    return dict(info)
 
 
 def detect_mobile_harnesses() -> dict[str, Any]:

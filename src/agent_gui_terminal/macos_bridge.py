@@ -73,8 +73,15 @@ def _wsl_windows_host_ip() -> str:
     return "127.0.0.1"
 
 
+_APPDATA_CACHE: tuple[float, list[Path]] | None = None
+
+
 def _windows_local_appdata_dirs() -> list[Path]:
-    """Return candidate Windows %LOCALAPPDATA% directories (works on Windows and inside WSL2)."""
+    """Return candidate Windows %LOCALAPPDATA% directories (cached 30s to avoid WSL 9P stat stalls)."""
+    global _APPDATA_CACHE
+    now = time.monotonic()
+    if _APPDATA_CACHE is not None and (now - _APPDATA_CACHE[0]) < 30.0:
+        return list(_APPDATA_CACHE[1])
     dirs: list[Path] = []
     if platform.system() == "Windows":
         raw = os.environ.get("LOCALAPPDATA")
@@ -83,7 +90,8 @@ def _windows_local_appdata_dirs() -> list[Path]:
         fallback = Path.home() / "AppData" / "Local"
         if fallback.exists() and fallback not in dirs:
             dirs.append(fallback)
-        return dirs
+        _APPDATA_CACHE = (now, dirs)
+        return list(dirs)
     if _is_wsl():
         users_root = Path("/mnt/c/Users")
         if users_root.exists():
@@ -93,7 +101,8 @@ def _windows_local_appdata_dirs() -> list[Path]:
                 local = child / "AppData" / "Local"
                 if local.exists():
                     dirs.append(local)
-    return dirs
+    _APPDATA_CACHE = (now, dirs)
+    return list(dirs)
 
 
 def detect_wsm() -> dict[str, Any]:
