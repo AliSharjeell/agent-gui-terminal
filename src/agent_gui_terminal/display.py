@@ -620,14 +620,10 @@ def _build_chrome_cmd(
     if use_chrome_lite:
         cmd.extend(
             [
-                "--disable-gpu",
-                "--disable-software-rasterizer",
-                "--renderer-process-limit=1",
-                "--process-per-site",
-                "--js-flags=--max-old-space-size=128",
-                "--disk-cache-size=16777216",
-                "--media-cache-size=8388608",
-                "--disable-extensions",
+                "--renderer-process-limit=3",
+                "--js-flags=--max-old-space-size=512",
+                "--disk-cache-size=33554432",
+                "--media-cache-size=16777216",
                 "--disable-background-networking",
                 "--disable-sync",
                 "--disable-component-update",
@@ -635,13 +631,13 @@ def _build_chrome_cmd(
                 "--disable-translate",
                 "--metrics-recording-only",
                 "--no-pings",
-                "--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,ProcessPerSiteUpToMainFrameThreshold",
+                "--disable-features=Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions",
             ]
         )
 
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         cmd.append("--no-sandbox")
-    cmd.append(target_url)
+    cmd.append(target_url if target_url and target_url != "about:blank" else "https://www.google.com/")
     return cmd
 
 
