@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -22,7 +23,16 @@ from .config import (
     get_profiles_dir,
 )
 from .models import GuiSession, LeaseInfo, OsPlatform
-from .session_sync import clone_master_profile, sync_profile_to_master
+from .session_sync import (
+    SHARED_COOKIES_FILENAME,
+    clone_master_profile,
+    export_cdp_cookies,
+    import_cdp_cookies,
+    load_shared_cookies_vault,
+    merge_shared_cookies_vault,
+    seed_master_from_profiles,
+    sync_profile_to_master,
+)
 from .store import GuiNotFoundError, StateStore
 
 
@@ -314,6 +324,9 @@ class GuiOrchestrator:
         else:
             profile_dir = get_profiles_dir() / session_name
             if from_master:
+                if not self.dry_run:
+                    self._harvest_live_cookies_to_vault(master_dir)
+                seed_master_from_profiles(get_profiles_dir(), master_dir, exclude_name=session_name)
                 clone_master_profile(master_dir, profile_dir)
             else:
                 profile_dir.mkdir(parents=True, exist_ok=True)
@@ -396,7 +409,55 @@ class GuiOrchestrator:
         )
         self.store.save(session)
         self.events.publish("session_spawned", {"session": session.to_public_dict()})
+        if not self.dry_run and from_master and wants_browser and session.os_platform == "linux":
+            self._schedule_cdp_cookie_seed(session.cdp_url, master_dir / SHARED_COOKIES_FILENAME)
         return session
+
+    def _harvest_live_cookies_to_vault(self, master_dir: Path, *, source_name: str | None = None) -> list[dict[str, Any]]:
+        vault = master_dir / SHARED_COOKIES_FILENAME
+        collected: list[dict[str, Any]] = []
+        for sess in self.store.list_sessions():
+            if sess.os_platform != "linux" or not sess.cdp_url:
+                continue
+            if source_name and sess.name != source_name:
+                continue
+            try:
+                collected.extend(export_cdp_cookies(sess.cdp_url))
+            except Exception:
+                continue
+        if collected:
+            return merge_shared_cookies_vault(vault, collected)
+        return load_shared_cookies_vault(vault)
+
+    def _broadcast_cookies_to_running(self, cookies: list[dict[str, Any]], *, exclude_name: str | None = None) -> int:
+        if not cookies:
+            return 0
+        pushed_sessions = 0
+        for sess in self.store.list_sessions():
+            if sess.os_platform != "linux" or not sess.cdp_url:
+                continue
+            if exclude_name and sess.name == exclude_name:
+                continue
+            try:
+                if import_cdp_cookies(sess.cdp_url, cookies) > 0:
+                    pushed_sessions += 1
+            except Exception:
+                continue
+        return pushed_sessions
+
+    def _schedule_cdp_cookie_seed(self, cdp_url: str, vault_path: Path) -> None:
+        cookies = load_shared_cookies_vault(vault_path)
+        if not cookies or not cdp_url:
+            return
+
+        def _worker() -> None:
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if import_cdp_cookies(cdp_url, cookies) > 0:
+                    return
+                time.sleep(0.25)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def stop(self, name: str, *, agent_id: str | None = None, force: bool = False) -> dict[str, Any]:
         session = self.store.get(name)
@@ -404,9 +465,20 @@ class GuiOrchestrator:
             from .store import LeaseConflictError
 
             raise LeaseConflictError(name, session.lease.agent_id, agent_id)
+        master_dir = get_master_profile_dir()
         if not self.dry_run and session.os_platform == "linux":
+            try:
+                merged = self._harvest_live_cookies_to_vault(master_dir, source_name=name)
+                self._broadcast_cookies_to_running(merged, exclude_name=name)
+            except Exception:
+                pass
             cua_bridge.close_cua_session(session.display)
             display_mgr.stop_virtual_desktop(session.pids, session.display_num)
+            if not session.is_master and session.profile_dir:
+                try:
+                    sync_profile_to_master(Path(session.profile_dir), master_dir)
+                except Exception:
+                    pass
         self.store.delete(name)
         self.events.publish("session_stopped", {"name": name})
         return {"stopped": name, "display": session.display}
@@ -456,19 +528,34 @@ class GuiOrchestrator:
 
     def resume_human(self, name: str) -> GuiSession:
         session = self.store.resolve_human(name)
+        if not self.dry_run and session.os_platform == "linux":
+            try:
+                self.sync_to_master(name)
+            except Exception:
+                pass
         self.events.publish("human_resumed", {"name": name, "session": session.to_public_dict()})
         return session
 
     def sync_to_master(self, name: str) -> dict[str, Any]:
         session = self.store.get(name)
-        if session.is_master:
-            return {"synced_items": 0, "note": "Session is already master"}
         master_dir = get_master_profile_dir()
-        from pathlib import Path
-
-        res = sync_profile_to_master(Path(session.profile_dir), master_dir)
-        self.events.publish("profile_synced", {"from": name, **res})
-        return {"from": name, "master": str(master_dir), **res}
+        res: dict[str, Any] = {"synced_items": 0, "merged_cookies": 0}
+        if not session.is_master and session.profile_dir and Path(session.profile_dir).exists():
+            res = sync_profile_to_master(Path(session.profile_dir), master_dir)
+        live_pushed = 0
+        live_cookies = 0
+        if not self.dry_run and session.os_platform == "linux":
+            merged = self._harvest_live_cookies_to_vault(master_dir, source_name=name)
+            live_cookies = len(merged)
+            live_pushed = self._broadcast_cookies_to_running(merged, exclude_name=name)
+        self.events.publish("profile_synced", {"from": name, **res, "live_pushed": live_pushed})
+        return {
+            "from": name,
+            "master": str(master_dir),
+            "live_cookies": live_cookies,
+            "live_pushed_sessions": live_pushed,
+            **res,
+        }
 
     # ---- Cursor telemetry & live UI feedback helpers ----
 
