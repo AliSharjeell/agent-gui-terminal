@@ -222,7 +222,7 @@ class GuiOrchestrator:
                 )
 
         if os_platform in ("macos-native", "macos-wsm", "windows-wacos"):
-            display_num = self.store.allocate_display_num(is_master=False)
+            display_num = self.store.allocate_display_num(is_master=False, check_live=False)
             now = time.time()
             lease = (
                 LeaseInfo(
@@ -313,7 +313,7 @@ class GuiOrchestrator:
             raise err
         self._last_spawn_warning = warning
 
-        display_num = self.store.allocate_display_num(is_master=is_master)
+        display_num = self.store.allocate_display_num(is_master=is_master, check_live=not self.dry_run)
         display = f":{display_num}"
         vnc_port = display_to_vnc_port(display_num)
         novnc_port = display_to_novnc_port(display_num)
