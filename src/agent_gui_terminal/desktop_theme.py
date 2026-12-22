@@ -302,31 +302,37 @@ def write_session_dock_and_bar(
             "01-browser.desktop",
             "Browser",
             chrome_exec,
-            get_icon_path("browser", "google-chrome"),
+            "google-chrome",
         ),
         (
             "02-files.desktop",
             "Files",
             "pcmanfm",
-            get_icon_path("files", "system-file-manager"),
+            "system-file-manager",
         ),
         (
             "03-terminal.desktop",
             "Terminal",
             terminal_exec,
-            get_icon_path("terminal", "utilities-terminal"),
+            "utilities-terminal",
         ),
         (
             "04-notes.desktop",
             "Notes",
             "mousepad",
-            get_icon_path("notes", "accessories-text-editor"),
+            "accessories-text-editor",
         ),
         (
             "05-calculator.desktop",
             "Calculator",
             "galculator",
-            get_icon_path("calculator", "accessories-calculator"),
+            "accessories-calculator",
+        ),
+        (
+            "apps.desktop",
+            "Applications",
+            f'/usr/bin/python3 "{Path(__file__).with_name("app_drawer.py")}" "{launchers}"',
+            "view-app-grid-symbolic",
         ),
     ]
 
@@ -418,14 +424,20 @@ clock_background_id = 0
     dock_rc = base / "dock.tint2rc"
     dock_rc.write_text(
         f"""# agui macOS-style Floating App Dock
-rounded = 16
+gradient = vertical
+start_color = #ffffff 30
+color_stop = 18 #ffffff 10
+end_color = #ffffff 4
+
+rounded = 20
 border_width = 1
 border_sides = TBLR
-background_color = #16161b 92
-border_color = #3f3f46 95
+background_color = #141a23 52
+border_color = #ffffff 40
+gradient_id = 1
 
 panel_items = L
-panel_size = 316 58
+panel_size = 390 58
 panel_shrink = 1
 panel_margin = 0 6
 panel_padding = 12 6 10
