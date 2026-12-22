@@ -267,6 +267,11 @@ def clone_master_profile(master_dir: Path, target_dir: Path) -> dict[str, int]:
                             copied_dirs += 1
                             continue
                         if sub_dst.exists():
+                            try:
+                                if sub_dst.stat().st_mtime > sub.stat().st_mtime:
+                                    continue
+                            except OSError:
+                                pass
                             shutil.rmtree(sub_dst, ignore_errors=True)
                         shutil.copytree(
                             sub,
@@ -276,6 +281,12 @@ def clone_master_profile(master_dir: Path, target_dir: Path) -> dict[str, int]:
                         )
                         copied_dirs += 1
                     elif sub.is_file():
+                        if sub_dst.is_file():
+                            try:
+                                if sub_dst.stat().st_mtime > sub.stat().st_mtime:
+                                    continue
+                            except OSError:
+                                pass
                         shutil.copy2(sub, sub_dst)
                         copied_files += 1
                 except OSError:
@@ -283,6 +294,12 @@ def clone_master_profile(master_dir: Path, target_dir: Path) -> dict[str, int]:
         else:
             try:
                 if entry.is_file():
+                    if dst.is_file():
+                        try:
+                            if dst.stat().st_mtime > entry.stat().st_mtime:
+                                continue
+                        except OSError:
+                            pass
                     shutil.copy2(entry, dst)
                     copied_files += 1
                 elif entry.is_dir() and entry.name in ("System Profile",):
