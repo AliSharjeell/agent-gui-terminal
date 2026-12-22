@@ -66,10 +66,6 @@ SYNC_BACK_ROOT_FILES = [
 ]
 
 SYNC_BACK_DEFAULT_ITEMS = [
-    "Login Data",
-    "Login Data-journal",
-    "Login Data For Account",
-    "Login Data For Account-journal",
     "Web Data",
     "Web Data-journal",
     "Preferences",
@@ -428,6 +424,13 @@ def sync_profile_to_master(worker_dir: Path, master_dir: Path) -> dict[str, int]
         if merged_cookies or (not had_dst and dst_cookies.is_file()):
             synced_items += 1
 
+    # Merge saved logins so closing an empty worker never wipes master's imported passwords.
+    for login_rel in (Path("Default/Login Data"), Path("Default/Login Data For Account")):
+        worker_logins = worker_dir / login_rel
+        if worker_logins.is_file() and worker_logins.stat().st_size > 0:
+            if merge_logins_sqlite(worker_logins, master_dir / login_rel) > 0:
+                synced_items += 1
+
     for root_file in SYNC_BACK_ROOT_FILES:
         src = worker_dir / root_file
         if src.is_file():
@@ -499,6 +502,10 @@ def seed_master_from_profiles(profiles_dir: Path, master_dir: Path, *, exclude_n
     for _mtime, prof_dir, cookies_db in candidates:
         rel = cookies_db.relative_to(prof_dir)
         total_merged += merge_cookies_sqlite(cookies_db, master_dir / rel)
+        for login_rel in (Path("Default/Login Data"), Path("Default/Login Data For Account")):
+            prof_logins = prof_dir / login_rel
+            if prof_logins.is_file() and prof_logins.stat().st_size > 0:
+                merge_logins_sqlite(prof_logins, master_dir / login_rel)
         _copy_local_state_if_missing(prof_dir, master_dir)
     return {"profiles_scanned": len(candidates), "merged_cookies": total_merged}
 
