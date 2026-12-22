@@ -277,6 +277,71 @@ def _x11_env(display: str, dbus_address: str | None = None) -> dict[str, str]:
     return env
 
 
+def _find_wsl_windows_user_home() -> Path | None:
+    """Locate the primary Windows user profile folder under /mnt/c/Users when running in WSL."""
+    users_root = Path("/mnt/c/Users")
+    if not users_root.is_dir():
+        return None
+    skip = {"Public", "Default", "Default User", "All Users", "defaultuser0"}
+    candidates: list[tuple[float, Path]] = []
+    for child in users_root.iterdir():
+        if not child.is_dir() or child.name in skip:
+            continue
+        dl = child / "Downloads"
+        if dl.is_dir():
+            try:
+                candidates.append((dl.stat().st_mtime, child))
+            except OSError:
+                candidates.append((0.0, child))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def ensure_wsl_host_symlinks() -> dict[str, str]:
+    """Expose Windows Downloads/Desktop/Documents as 1-click symlinks & GTK file-picker bookmarks in WSL."""
+    win_home = _find_wsl_windows_user_home()
+    if win_home is None:
+        return {}
+    home = Path.home()
+    created: dict[str, str] = {}
+    bookmark_lines: list[str] = []
+    for win_name, link_name in (
+        ("Downloads", "Windows-Downloads"),
+        ("Desktop", "Windows-Desktop"),
+        ("Documents", "Windows-Documents"),
+    ):
+        target = win_home / win_name
+        if not target.is_dir():
+            continue
+        link_path = home / link_name
+        if not link_path.exists() and not link_path.is_symlink():
+            try:
+                link_path.symlink_to(target)
+            except OSError:
+                pass
+        created[win_name.lower()] = str(target)
+        bookmark_lines.append(f"file://{link_path} {link_name}")
+
+    # Add GTK3 bookmarks so Chrome's upload dialog and pcmanfm File Explorer list Windows folders on the left sidebar
+    if bookmark_lines:
+        try:
+            bm_file = home / ".config" / "gtk-3.0" / "bookmarks"
+            bm_file.parent.mkdir(parents=True, exist_ok=True)
+            existing = bm_file.read_text(encoding="utf-8").splitlines() if bm_file.is_file() else []
+            changed = False
+            for line in bookmark_lines:
+                if line not in existing:
+                    existing.append(line)
+                    changed = True
+            if changed:
+                bm_file.write_text("\n".join(existing) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    return created
+
+
 def start_virtual_desktop(
     *,
     session_name: str,
@@ -295,6 +360,7 @@ def start_virtual_desktop(
     skips AT-SPI/wallpaper/dock overhead, throttles VNC polling, and applies nice/ionice
     so GUI workloads never starve host services like t3-serve or SSH.
     """
+    ensure_wsl_host_symlinks()
     display = f":{display_num}"
     pids: dict[str, int] = {}
 
