@@ -154,16 +154,18 @@ class StateStore:
         with self._locked():
             return name in self._read_raw()
 
-    def allocate_display_num(self, *, is_master: bool = False) -> int:
+    def allocate_display_num(self, *, is_master: bool = False, check_live: bool = True) -> int:
+        from . import display as display_mgr
+
         with self._locked():
             sessions = self._read_raw()
             used = {s.display_num for s in sessions.values()}
             if is_master:
-                if MASTER_DISPLAY in used:
+                if MASTER_DISPLAY in used or (check_live and display_mgr.is_display_or_ports_busy(MASTER_DISPLAY)):
                     raise RuntimeError("Master GUI display (:100) is already running")
                 return MASTER_DISPLAY
             for d in range(FIRST_WORKER_DISPLAY, MAX_DISPLAY + 1):
-                if d not in used:
+                if d not in used and (not check_live or not display_mgr.is_display_or_ports_busy(d)):
                     return d
             raise RuntimeError("No free X11 displays remaining (101-199 full)")
 
