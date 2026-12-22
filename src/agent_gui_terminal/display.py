@@ -132,6 +132,19 @@ def _x11_socket_ready(display_num: int) -> bool:
     return False
 
 
+def is_display_or_ports_busy(display_num: int) -> bool:
+    """Return True if display X11 socket or any of its VNC/noVNC/CDP ports is currently occupied."""
+    if _x11_socket_ready(display_num):
+        return True
+    vnc_port = 5900 + display_num
+    novnc_port = 5980 + display_num
+    cdp_port = 9120 + display_num
+    for port in (vnc_port, novnc_port, cdp_port):
+        if _port_open("127.0.0.1", port, timeout=0.05):
+            return True
+    return False
+
+
 def _port_open(host: str, port: int, timeout: float = 0.25) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -391,13 +404,17 @@ def start_virtual_desktop(
     pids["xvfb"] = _spawn_bg(xvfb_cmd, base_env, session_name, "xvfb", low_priority=lite)
 
     # Wait for X11 socket (filesystem OR abstract socket on WSLg) to come up
+    # Wait briefly first so an immediate Xvfb startup error (e.g., busy display) surfaces instead of matching a stale socket.
+    time.sleep(0.08)
     deadline = time.time() + 6.0
     while time.time() < deadline:
-        if _x11_socket_ready(display_num):
-            break
         if not _pid_alive(pids["xvfb"]):
             raise RuntimeError(f"Xvfb failed to start on {display}")
+        if _x11_socket_ready(display_num):
+            break
         time.sleep(0.05)
+    if not _pid_alive(pids["xvfb"]):
+        raise RuntimeError(f"Xvfb exited right after starting on {display}")
 
     # 2. Start isolated per-display D-Bus session (skip heavy AT-SPI bus in lite mode)
     dbus_address: str | None = None
