@@ -11,7 +11,7 @@ import sys
 import time
 import winreg
 
-from PIL import ImageGrab
+from PIL import Image
 
 u = c.windll.user32
 k = c.windll.kernel32
@@ -25,6 +25,7 @@ class ThreadInfo(c.Structure):
 
 
 windows = {}
+pointers = {}
 selected = None
 tag = "BUABot-" + os.urandom(16).hex()
 
@@ -119,6 +120,42 @@ def tracked(hwnd):
     return u.IsWindow(hwnd) and u.GetPropW(hwnd, tag) == 1
 
 
+def capture(hwnd, width, height, max_height):
+    # PrintWindow with PW_RENDERFULLCONTENT includes GPU-composited browser frames.
+    g = c.windll.gdi32
+    for fn in (u.GetWindowDC, g.CreateCompatibleDC, g.CreateCompatibleBitmap,
+               g.SelectObject, g.CreateDIBSection):
+        fn.restype = w.HANDLE
+    scale = min(1, 1280 / width, max_height / height)
+    dst_w, dst_h = max(1, round(width * scale)), max(1, round(height * scale))
+    screen = w.HANDLE(u.GetWindowDC(hwnd))
+    src = w.HANDLE(g.CreateCompatibleDC(screen))
+    dst = w.HANDLE(g.CreateCompatibleDC(screen))
+    bitmap = w.HANDLE(g.CreateCompatibleBitmap(screen, width, height))
+    header = (c.c_int32 * 10)(40, dst_w, -dst_h, (32 << 16) | 1)
+    bits = c.c_void_p()
+    small = w.HANDLE(g.CreateDIBSection(screen, header, 0, c.byref(bits), None, 0))
+    old_src = w.HANDLE(g.SelectObject(src, bitmap))
+    old_dst = w.HANDLE(g.SelectObject(dst, small))
+    try:
+        if not bits or not bitmap or not tracked(hwnd) or not u.PrintWindow(hwnd, src, 2):
+            raise RuntimeError("Window capture unavailable")
+        g.SetStretchBltMode(dst, 4)
+        g.SetBrushOrgEx(dst, 0, 0, None)
+        if not g.StretchBlt(dst, 0, 0, dst_w, dst_h, src, 0, 0, width, height, 0x00CC0020):
+            raise RuntimeError("Window resize failed")
+        g.GdiFlush()
+        return Image.frombytes("RGB", (dst_w, dst_h), c.string_at(bits, dst_w*dst_h*4), "raw", "BGRX")
+    finally:
+        g.SelectObject(src, old_src)
+        g.SelectObject(dst, old_dst)
+        g.DeleteObject(bitmap)
+        g.DeleteObject(small)
+        g.DeleteDC(src)
+        g.DeleteDC(dst)
+        u.ReleaseDC(hwnd, screen)
+
+
 def act(cmd):
     global selected
     op = cmd["op"]
@@ -129,6 +166,7 @@ def act(cmd):
         if target not in windows or not tracked(windows[target][0]):
             raise ValueError("Window unavailable")
         selected = target
+        u.SetForegroundWindow(windows[target][0])
     if op in ("open", "switch", "list"):
         return {"selected": selected, "windows": {i: app for i, (h, app) in windows.items() if tracked(h)}}
     hwnd = windows[selected][0]
@@ -138,12 +176,14 @@ def act(cmd):
     if not u.GetWindowRect(hwnd, c.byref(rect)):
         raise ValueError("Window unavailable")
     width, height = rect.right - rect.left, rect.bottom - rect.top
+    if width <= 0 or height <= 0 or width * height > 40_000_000:
+        raise ValueError("Resize the window before capture")
     if op == "shot":
-        image = ImageGrab.grab(window=hwnd).convert("RGB")
-        image.thumbnail((1280, int(cmd.get("height", 480))))
+        image = capture(hwnd, width, height, 720 if cmd.get("height") == 720 else 480)
         out = io.BytesIO()
         image.save(out, "JPEG", quality=65)
-        return {"frame": "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()}
+        return {"frame": "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode(),
+                "width": image.width, "height": image.height, "pointer": pointers.get(hwnd)}
     if op not in ("click", "scroll", "type", "key"):
         raise ValueError("Use list, open, switch, click, scroll, type or key")
     if u.GetForegroundWindow() != hwnd:
@@ -169,6 +209,7 @@ def act(cmd):
         u.GetCursorPos(c.byref(actual))
         if (actual.x, actual.y) != (end.x, end.y) or u.GetAncestor(u.WindowFromPoint(actual), 2) != hwnd or u.GetForegroundWindow() != hwnd:
             raise ValueError("Pointer moved or target covered")
+        pointers[hwnd] = {"x": x, "y": y}
         if op == "click":
             u.mouse_event(6, 0, 0, 0, 0)
         else:
