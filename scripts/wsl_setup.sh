@@ -29,6 +29,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommen
   feh \
   tint2 \
   papirus-icon-theme \
+  gir1.2-gtk-3.0 \
   gnome-themes-extra \
   xterm \
   x11-apps \
