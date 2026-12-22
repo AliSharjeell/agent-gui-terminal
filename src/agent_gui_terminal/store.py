@@ -263,6 +263,7 @@ class StateStore:
                 reason = session.human_request.reason if session.human_request else "Human intervention required"
                 raise HumanInterventionRequiredError(name, reason, session.novnc_url)
 
+            session.last_activity_at = now
             if session.lease is not None:
                 # Strict exclusive check: if leased, caller MUST present matching agent_id
                 if not agent_id or session.lease.agent_id != agent_id:
@@ -305,7 +306,9 @@ class StateStore:
             session.cursor.last_event = event
             if increment_click:
                 session.cursor.click_seq += 1
-            session.cursor.updated_at = time.time()
+            now = time.time()
+            session.cursor.updated_at = now
+            session.last_activity_at = now
             self._write_raw(sessions)
             return session.cursor
 
@@ -325,6 +328,7 @@ class StateStore:
             if session.lease is not None and agent_id and session.lease.agent_id != agent_id:
                 raise LeaseConflictError(name, session.lease.agent_id, agent_id)
             session.status = "needs_human"
+            session.last_activity_at = time.time()
             session.human_request = HumanRequest(
                 reason=reason,
                 requested_by=agent_id or (session.lease.agent_id if session.lease else "agent"),
@@ -344,6 +348,7 @@ class StateStore:
                 session.human_request.resolved = True
                 session.human_request.resolved_at = time.time()
             session.status = "busy" if session.lease is not None else "free"
+            session.last_activity_at = time.time()
             self._write_raw(sessions)
             return session
 
@@ -352,4 +357,12 @@ class StateStore:
             sessions = self._read_raw()
             if name in sessions:
                 sessions[name].active_app = app_label
+                sessions[name].last_activity_at = time.time()
+                self._write_raw(sessions)
+
+    def touch_activity(self, name: str) -> None:
+        with self._locked():
+            sessions = self._read_raw()
+            if name in sessions:
+                sessions[name].last_activity_at = time.time()
                 self._write_raw(sessions)

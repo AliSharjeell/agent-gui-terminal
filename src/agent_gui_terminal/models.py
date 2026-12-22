@@ -68,6 +68,7 @@ class GuiSession(BaseModel):
     browser_engine: str | None = None
     rss_mb: float | None = None
     created_at: float = Field(default_factory=time.time)
+    last_activity_at: float = Field(default_factory=time.time)
 
     @property
     def novnc_url(self) -> str:
@@ -192,6 +193,12 @@ class BrowserTypeRequest(BaseModel):
 
 class BrowserNavigateRequest(BaseModel):
     url: str
+    agent_id: str | None = None
+
+
+class BrowserUploadRequest(BaseModel):
+    path: str
+    selector: str | None = None
     agent_id: str | None = None
 
 
