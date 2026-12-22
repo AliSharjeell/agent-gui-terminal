@@ -622,3 +622,70 @@ def load_shared_cookies_vault(vault_path: Path) -> list[dict[str, Any]]:
         return raw if isinstance(raw, list) else []
     except Exception:
         return []
+
+
+def translate_host_path_to_wsl(raw_path: str) -> Path:
+    """Translate a Windows path like C:\\Users\\name\\Downloads\\vid.mp4 to /mnt/c/... on WSL."""
+    cleaned = raw_path.strip().strip('"').strip("'")
+    if len(cleaned) >= 3 and cleaned[1] == ":" and cleaned[2] in ("\\", "/") and Path("/mnt").is_dir():
+        drive = cleaned[0].lower()
+        rest = cleaned[3:].replace("\\", "/")
+        return Path(f"/mnt/{drive}/{rest}")
+    return Path(os.path.expanduser(cleaned))
+
+
+def _active_page_ws_url(cdp_url: str, timeout: float = 1.5) -> str | None:
+    if not cdp_url:
+        return None
+    base = cdp_url.rstrip("/")
+    try:
+        with urllib.request.urlopen(f"{base}/json/list", timeout=timeout) as resp:
+            targets = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if not isinstance(targets, list):
+            return None
+        for t in targets:
+            if not isinstance(t, dict) or t.get("type") != "page":
+                continue
+            url = str(t.get("url") or "")
+            if url.startswith(("chrome-extension://", "devtools://")):
+                continue
+            ws = t.get("webSocketDebuggerUrl")
+            if ws:
+                return str(ws)
+    except Exception:
+        return None
+    return None
+
+
+def upload_file_cdp(cdp_url: str, raw_path: str, selector: str | None = None) -> dict[str, Any]:
+    """Attach a local or Windows host file directly to a page's <input type='file'> via CDP."""
+    resolved = translate_host_path_to_wsl(raw_path)
+    if not resolved.is_file():
+        return {"ok": False, "error": f"File not found: {resolved}"}
+    ws = _active_page_ws_url(cdp_url)
+    if not ws:
+        return {"ok": False, "error": "No active browser tab found on CDP."}
+    doc = _cdp_ws_send_recv(ws, {"id": 10, "method": "DOM.getDocument", "params": {"depth": 1, "pierce": True}})
+    root_id = (doc or {}).get("result", {}).get("root", {}).get("nodeId")
+    if not root_id:
+        return {"ok": False, "error": "Could not inspect page DOM via CDP."}
+    css = (selector or "input[type='file']").strip() or "input[type='file']"
+    q = _cdp_ws_send_recv(
+        ws,
+        {"id": 11, "method": "DOM.querySelector", "params": {"nodeId": root_id, "selector": css}},
+    )
+    node_id = (q or {}).get("result", {}).get("nodeId")
+    if not node_id:
+        return {"ok": False, "error": f"No file input matched selector '{css}' on the active tab."}
+    res = _cdp_ws_send_recv(
+        ws,
+        {
+            "id": 12,
+            "method": "DOM.setFileInputFiles",
+            "params": {"nodeId": node_id, "files": [str(resolved)]},
+        },
+    )
+    if not res or "error" in res:
+        err = (res or {}).get("error", {}).get("message", "DOM.setFileInputFiles failed")
+        return {"ok": False, "error": str(err)}
+    return {"ok": True, "file": str(resolved), "selector": css, "size_bytes": resolved.stat().st_size}
