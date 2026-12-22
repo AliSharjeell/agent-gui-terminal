@@ -211,6 +211,79 @@ def merge_cookies_sqlite(src_db: Path, dst_db: Path) -> int:
     return merged
 
 
+def merge_logins_sqlite(src_db: Path, dst_db: Path) -> int:
+    """Merge Chromium saved passwords from src_db into dst_db without losing either side's logins."""
+    if not src_db.is_file() or src_db.stat().st_size == 0:
+        return 0
+    if not dst_db.is_file() or dst_db.stat().st_size == 0:
+        if not _snapshot_sqlite_to(src_db, dst_db):
+            return 0
+        try:
+            with sqlite3.connect(str(dst_db), timeout=2.0) as conn:
+                row = conn.execute("SELECT COUNT(*) FROM logins").fetchone()
+                return int(row[0]) if row else 0
+        except sqlite3.Error:
+            return 0
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="agui-login-merge-"))
+    tmp_src = tmp_dir / "src.db"
+    merged = 0
+    try:
+        if not _snapshot_sqlite_to(src_db, tmp_src):
+            return 0
+        with sqlite3.connect(str(tmp_src), timeout=2.0) as sconn, sqlite3.connect(str(dst_db), timeout=2.0) as dconn:
+            src_cols = [r[1] for r in sconn.execute("PRAGMA table_info(logins)").fetchall()]
+            dst_cols = [r[1] for r in dconn.execute("PRAGMA table_info(logins)").fetchall()]
+            common = [c for c in src_cols if c in dst_cols and c != "id"]
+            if not {"origin_url", "username_value", "password_value", "signon_realm"}.issubset(common):
+                return 0
+
+            col_list = ", ".join(f'"{c}"' for c in common)
+            placeholders = ", ".join("?" for _ in common)
+            idx_realm = common.index("signon_realm")
+            idx_user = common.index("username_value")
+            idx_mod = common.index("date_password_modified") if "date_password_modified" in common else -1
+            idx_created = common.index("date_created") if "date_created" in common else -1
+
+            existing: dict[tuple[str, str], int] = {}
+            ts_expr = (
+                "MAX(COALESCE(date_password_modified, 0), COALESCE(date_created, 0))"
+                if idx_mod >= 0 and idx_created >= 0
+                else ("COALESCE(date_created, 0)" if idx_created >= 0 else "0")
+            )
+            for realm, user, ts in dconn.execute(f"SELECT signon_realm, username_value, {ts_expr} FROM logins"):
+                existing[(str(realm), str(user))] = int(ts or 0)
+
+            rows = sconn.execute(f"SELECT {col_list} FROM logins").fetchall()
+            to_upsert: list[tuple[Any, ...]] = []
+            for row in rows:
+                key = (str(row[idx_realm]), str(row[idx_user]))
+                src_ts = max(
+                    int(row[idx_mod] or 0) if idx_mod >= 0 else 0,
+                    int(row[idx_created] or 0) if idx_created >= 0 else 0,
+                )
+                prev_ts = existing.get(key)
+                if prev_ts is None or src_ts >= prev_ts:
+                    to_upsert.append(row)
+
+            if to_upsert:
+                dconn.executemany(
+                    "DELETE FROM logins WHERE signon_realm = ? AND username_value = ?",
+                    [(r[idx_realm], r[idx_user]) for r in to_upsert],
+                )
+                dconn.executemany(
+                    f"INSERT OR REPLACE INTO logins ({col_list}) VALUES ({placeholders})",
+                    to_upsert,
+                )
+                dconn.commit()
+                merged = len(to_upsert)
+    except sqlite3.Error:
+        return 0
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return merged
+
+
 def _copy_local_state_if_missing(src_dir: Path, dst_dir: Path) -> bool:
     src = src_dir / "Local State"
     dst = dst_dir / "Local State"
@@ -242,6 +315,12 @@ def clone_master_profile(master_dir: Path, target_dir: Path) -> dict[str, int]:
         if merged_cookies or (not had_dst and dst_cookies.is_file()):
             copied_files += 1
 
+    for login_rel in (Path("Default/Login Data"), Path("Default/Login Data For Account")):
+        master_logins = master_dir / login_rel
+        if master_logins.is_file() and master_logins.stat().st_size > 0:
+            if merge_logins_sqlite(master_logins, target_dir / login_rel) > 0:
+                copied_files += 1
+
     for entry in master_dir.iterdir():
         if entry.name in SKIP_NAMES or entry.name == SHARED_COOKIES_FILENAME:
             continue
@@ -251,7 +330,18 @@ def clone_master_profile(master_dir: Path, target_dir: Path) -> dict[str, int]:
             for sub in entry.iterdir():
                 if sub.name in SKIP_NAMES or sub.name in SKIP_DEFAULT_SUBDIRS:
                     continue
-                if sub.name in ("Cookies", "Cookies-journal", "Cookies-wal", "Cookies-shm"):
+                if sub.name in (
+                    "Cookies",
+                    "Cookies-journal",
+                    "Cookies-wal",
+                    "Cookies-shm",
+                    "Login Data",
+                    "Login Data-journal",
+                    "Login Data-wal",
+                    "Login Data-shm",
+                    "Login Data For Account",
+                    "Login Data For Account-journal",
+                ):
                     continue
                 sub_dst = dst / sub.name
                 try:
