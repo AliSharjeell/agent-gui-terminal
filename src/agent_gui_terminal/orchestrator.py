@@ -32,6 +32,7 @@ from .session_sync import (
     merge_shared_cookies_vault,
     seed_master_from_profiles,
     sync_profile_to_master,
+    upload_file_cdp,
 )
 from .store import GuiNotFoundError, StateStore
 
@@ -569,6 +570,7 @@ class GuiOrchestrator:
         label: str | None = None,
         key: str | None = None,
         direction: str | None = None,
+        source: str = "cua",
     ) -> None:
         is_click = event in ("click", "right_click", "double_click")
         cursor = self.store.update_cursor(name, x, y, event, increment_click=is_click)
@@ -579,6 +581,7 @@ class GuiOrchestrator:
                 "y": cursor.y,
                 "event": cursor.last_event,
                 "click_seq": cursor.click_seq,
+                "source": source,
             }
             if label:
                 payload["label"] = label
@@ -587,6 +590,58 @@ class GuiOrchestrator:
             if direction:
                 payload["direction"] = direction
             self.events.publish("cursor", payload)
+
+    def sleep_idle_sessions(self, idle_seconds: float = 600.0) -> list[str]:
+        """Auto-sleep inactive Linux WSL sessions to reclaim RAM after syncing logins to master."""
+        if self.dry_run or idle_seconds <= 0:
+            return []
+        now = time.time()
+        slept: list[str] = []
+        for sess in self.store.list_sessions():
+            if sess.os_platform != "linux" or sess.status == "needs_human":
+                continue
+            last_active = max(
+                sess.created_at,
+                sess.last_activity_at,
+                sess.cursor.updated_at if sess.cursor else 0.0,
+                sess.lease.last_activity_at if sess.lease else 0.0,
+            )
+            if (now - last_active) < idle_seconds:
+                continue
+            try:
+                self.stop(sess.name, force=True)
+                self.events.publish(
+                    "session_slept",
+                    {"name": sess.name, "idle_seconds": round(now - last_active, 1)},
+                )
+                slept.append(sess.name)
+            except Exception:
+                continue
+        return slept
+
+    def browser_upload(
+        self,
+        name: str,
+        file_path: str,
+        *,
+        selector: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Attach a local Linux or Windows host file directly to a page's file input via CDP."""
+        session = self.store.assert_and_touch_lease(name, agent_id, f"browser_upload({Path(file_path).name})")
+        if self.dry_run:
+            return {"ok": True, "name": name, "file": file_path, "selector": selector or "input[type='file']"}
+        res = upload_file_cdp(session.cdp_url, file_path, selector=selector)
+        if res.get("ok"):
+            self._emit_cursor(
+                name,
+                session.width // 2,
+                session.height // 2,
+                "upload",
+                label=f"Uploaded {Path(str(res['file'])).name}",
+                source="openbua",
+            )
+        return {"name": name, **res}
 
     @staticmethod
     def _is_browser_window(active: dict[str, Any] | None) -> bool:
@@ -1029,6 +1084,26 @@ class GuiOrchestrator:
             return {"error": problem}
 
         port, token = conn
+        tool_name = str((payload.get("args") or {}).get("name") or payload.get("op") or "browser")
+        tool_params = (payload.get("args") or {}).get("params") if isinstance(payload.get("args"), dict) else {}
+        if not isinstance(tool_params, dict):
+            tool_params = {}
+        hud_label = None
+        if tool_name == "click_element":
+            target_desc = tool_params.get("text") or tool_params.get("refId") or "element"
+            hud_label = f"Click {str(target_desc)[:36]}"
+        elif tool_name == "fill_form_fields":
+            hud_label = "Fill form field"
+        elif tool_name == "scroll_page":
+            hud_label = f"Scroll {tool_params.get('direction') or 'down'}"
+        elif tool_name in ("navigate_browser_tab", "open_new_tab"):
+            hud_label = f"Open {str(tool_params.get('url') or 'tab')[:42]}"
+        elif tool_name == "run_steps":
+            steps = tool_params.get("steps")
+            hud_label = f"Run {len(steps) if isinstance(steps, list) else ''} steps".strip()
+        if hud_label:
+            self._emit_cursor(name, 0, 0, "inspect", label=hud_label, source="openbua")
+
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/command",

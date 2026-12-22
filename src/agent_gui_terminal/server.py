@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from .models import (
     BrowserClickRequest,
     BrowserNavigateRequest,
     BrowserTypeRequest,
+    BrowserUploadRequest,
     ClaimRequest,
     ClickRequest,
     DragRequest,
@@ -100,7 +102,26 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         events.bind_loop(asyncio.get_running_loop())
         orch.reconcile_sessions()
-        yield
+        idle_seconds = float(os.environ.get("AGUI_IDLE_SLEEP_SECONDS", "600"))
+
+        async def _idle_sleep_watcher() -> None:
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    await asyncio.to_thread(orch.sleep_idle_sessions, idle_seconds)
+                except Exception:
+                    pass
+
+        reaper = asyncio.create_task(_idle_sleep_watcher()) if idle_seconds > 0 and not orch.dry_run else None
+        try:
+            yield
+        finally:
+            if reaper is not None:
+                reaper.cancel()
+                try:
+                    await reaper
+                except asyncio.CancelledError:
+                    pass
 
     app = FastAPI(
         title="agent-gui-terminal",
@@ -737,6 +758,18 @@ def create_app(orchestrator: GuiOrchestrator | None = None) -> FastAPI:
     def api_cua_doctor(name: str) -> dict[str, Any]:
         try:
             return orch.cua_doctor(name)
+        except Exception as exc:
+            raise _map_error(exc)
+
+    @app.post("/api/guis/{name}/browser/upload")
+    def api_browser_upload(name: str, req: BrowserUploadRequest) -> dict[str, Any]:
+        try:
+            return orch.browser_upload(
+                name,
+                req.path,
+                selector=req.selector,
+                agent_id=req.agent_id,
+            )
         except Exception as exc:
             raise _map_error(exc)
 
