@@ -53,4 +53,8 @@ def test_openbox_theme_and_tint2_configs_generated(tmp_path, monkeypatch):
     assert "01-browser.desktop" in dock_text
     assert "05-calculator.desktop" in dock_text
     browser_desktop = (tmp_path / ".agent-gui-terminal" / "desktop" / "worker-1" / "launchers" / "01-browser.desktop").read_text(encoding="utf-8")
-    assert "browser.png" in browser_desktop
+    assert "Icon=google-chrome" in browser_desktop
+    assert "apps.desktop" in dock_text
+    assert "gradient_id = 1" in dock_text
+    drawer = tmp_path / ".agent-gui-terminal" / "desktop" / "worker-1" / "launchers" / "apps.desktop"
+    assert "app_drawer.py" in drawer.read_text(encoding="utf-8")
